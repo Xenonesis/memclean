@@ -1,4 +1,5 @@
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -15,7 +16,11 @@ pub struct ProcessInfo {
     pub name: String,
 }
 
-pub fn enumerate_processes() -> Result<Vec<ProcessInfo>, String> {
+/// Zero-allocation ToolHelp32 visitor for all user-space processes (`pid > 4`).
+pub(crate) fn for_each_user_process<F>(mut f: F) -> Result<(), String>
+where
+    F: FnMut(u32, &[u16]),
+{
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
@@ -25,18 +30,15 @@ pub fn enumerate_processes() -> Result<Vec<ProcessInfo>, String> {
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
 
-        let mut list = Vec::new();
-
         if Process32FirstW(snapshot, &mut entry) != 0 {
             loop {
-                let null_pos = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-                let name = String::from_utf16_lossy(&entry.szExeFile[..null_pos]);
-
                 if entry.th32ProcessID > 4 {
-                    list.push(ProcessInfo {
-                        pid: entry.th32ProcessID,
-                        name,
-                    });
+                    let null_pos = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    f(entry.th32ProcessID, &entry.szExeFile[..null_pos]);
                 }
 
                 if Process32NextW(snapshot, &mut entry) == 0 {
@@ -46,8 +48,19 @@ pub fn enumerate_processes() -> Result<Vec<ProcessInfo>, String> {
         }
 
         CloseHandle(snapshot);
-        Ok(list)
+        Ok(())
     }
+}
+
+pub fn enumerate_processes() -> Result<Vec<ProcessInfo>, String> {
+    let mut list = Vec::with_capacity(128);
+    for_each_user_process(|pid, wide_name| {
+        list.push(ProcessInfo {
+            pid,
+            name: String::from_utf16_lossy(wide_name),
+        });
+    })?;
+    Ok(list)
 }
 
 pub fn trim_process_working_set(pid: u32) -> Result<(), String> {
@@ -80,33 +93,42 @@ pub struct ProcessMemUsage {
 }
 
 pub fn get_top_memory_processes(limit: usize) -> Vec<ProcessMemUsage> {
-    let procs = enumerate_processes().unwrap_or_default();
-    let mut usage_list = Vec::with_capacity(procs.len());
-
-    for p in procs {
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, p.pid);
-            if !handle.is_null() {
-                let mut pmc: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
-                let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-                if K32GetProcessMemoryInfo(handle, &mut pmc, cb) != 0 {
-                    let mb = (pmc.WorkingSetSize as u64) / (1024 * 1024);
-                    if mb >= 1 {
-                        usage_list.push(ProcessMemUsage {
-                            pid: p.pid,
-                            name: p.name,
-                            working_set_mb: mb,
-                        });
-                    }
-                }
-                CloseHandle(handle);
-            }
-        }
+    if limit == 0 {
+        return Vec::new();
     }
 
-    usage_list.sort_by(|a, b| b.working_set_mb.cmp(&a.working_set_mb));
-    usage_list.truncate(limit);
-    usage_list
+    let mut top = Vec::<ProcessMemUsage>::with_capacity(limit + 1);
+    let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+
+    let _ = for_each_user_process(|pid, wide_name| unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if !handle.is_null() {
+            let mut pmc: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            if K32GetProcessMemoryInfo(handle, &mut pmc, cb) != 0 {
+                let mb = (pmc.WorkingSetSize as u64) >> 20;
+                if mb >= 1 && (top.len() < limit || mb > top[limit - 1].working_set_mb) {
+                    let pos = top
+                        .iter()
+                        .position(|item| mb > item.working_set_mb)
+                        .unwrap_or(top.len());
+                    top.insert(
+                        pos,
+                        ProcessMemUsage {
+                            pid,
+                            name: String::from_utf16_lossy(wide_name),
+                            working_set_mb: mb,
+                        },
+                    );
+                    if top.len() > limit {
+                        top.pop();
+                    }
+                }
+            }
+            CloseHandle(handle);
+        }
+    });
+
+    top
 }
 
 const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
@@ -127,27 +149,31 @@ type SetProcessInformationFn = unsafe extern "system" fn(
     process_information_size: u32,
 ) -> i32;
 
-/// Toggles Windows 11 EcoQoS (Efficiency Mode) execution speed throttling on the target process.
-pub fn set_process_eco_qos(pid: u32, enable: bool) -> Result<(), String> {
-    unsafe {
+static SET_PROCESS_INFO_FN: OnceLock<Option<SetProcessInformationFn>> = OnceLock::new();
+
+fn set_process_info_fn() -> Option<SetProcessInformationFn> {
+    *SET_PROCESS_INFO_FN.get_or_init(|| unsafe {
         let h_kernel32 = GetModuleHandleA(b"kernel32.dll\0".as_ptr());
         if h_kernel32.is_null() {
-            return Err("Failed to obtain kernel32.dll handle".to_string());
+            return None;
         }
+        GetProcAddress(h_kernel32, b"SetProcessInformation\0".as_ptr())
+            .map(|p| std::mem::transmute(p))
+    })
+}
 
-        let proc = GetProcAddress(h_kernel32, b"SetProcessInformation\0".as_ptr());
-        if proc.is_none() {
-            return Err("SetProcessInformation is not supported on this Windows version".to_string());
-        }
+/// Toggles Windows 11 EcoQoS (Efficiency Mode) execution speed throttling on the target process.
+pub fn set_process_eco_qos(pid: u32, enable: bool) -> Result<(), String> {
+    let set_proc_info = set_process_info_fn()
+        .ok_or_else(|| "SetProcessInformation is not supported on this Windows version".to_string())?;
 
-        let set_proc_info: SetProcessInformationFn = std::mem::transmute(proc);
-
+    unsafe {
         let h_process = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
         if h_process.is_null() {
             return Err(format!("OpenProcess failed with error: {}", GetLastError()));
         }
 
-        let mut state = ProcessPowerThrottlingState {
+        let state = ProcessPowerThrottlingState {
             version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
             control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
             state_mask: if enable {
@@ -160,7 +186,7 @@ pub fn set_process_eco_qos(pid: u32, enable: bool) -> Result<(), String> {
         let res = set_proc_info(
             h_process,
             PROCESS_POWER_THROTTLING,
-            &mut state as *mut _ as *const c_void,
+            &state as *const _ as *const c_void,
             std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
         );
 

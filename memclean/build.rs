@@ -11,8 +11,9 @@ fn main() {
         res.set("OriginalFilename", "memclean.exe");
         res.set("LegalCopyright", "Copyright (C) 2026 Xenonesis. All rights reserved.");
         res.set("CompanyName", "MemClean Open Source Project");
-        res.set("ProductVersion", "1.1.1");
-        res.set("FileVersion", "1.1.1.0");
+        let version = env!("CARGO_PKG_VERSION");
+        res.set("ProductVersion", version);
+        res.set("FileVersion", &format!("{}.0", version));
         let _ = res.compile();
     }
 }

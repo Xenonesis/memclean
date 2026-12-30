@@ -1,8 +1,33 @@
 use crate::core::ntdll;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress, LoadLibraryA};
+use std::sync::OnceLock;
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 
 type TimeBeginPeriodFn = unsafe extern "system" fn(u32) -> u32;
 type TimeEndPeriodFn = unsafe extern "system" fn(u32) -> u32;
+
+struct WinmmApi {
+    begin: TimeBeginPeriodFn,
+    end: TimeEndPeriodFn,
+}
+
+static WINMM_API: OnceLock<Option<WinmmApi>> = OnceLock::new();
+
+fn winmm_api() -> Option<&'static WinmmApi> {
+    WINMM_API
+        .get_or_init(|| unsafe {
+            let h_winmm = LoadLibraryA(b"winmm.dll\0".as_ptr());
+            if h_winmm.is_null() {
+                return None;
+            }
+            let begin = GetProcAddress(h_winmm, b"timeBeginPeriod\0".as_ptr())?;
+            let end = GetProcAddress(h_winmm, b"timeEndPeriod\0".as_ptr())?;
+            Some(WinmmApi {
+                begin: std::mem::transmute(begin),
+                end: std::mem::transmute(end),
+            })
+        })
+        .as_ref()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TimerResolutionMode {
@@ -55,18 +80,12 @@ impl TimerResolutionGuard {
         }
 
         // Fallback to winmm timeBeginPeriod(1)
-        unsafe {
-            let h_winmm = LoadLibraryA(b"winmm.dll\0".as_ptr());
-            if !h_winmm.is_null() {
-                if let Some(proc) = GetProcAddress(h_winmm, b"timeBeginPeriod\0".as_ptr()) {
-                    let time_begin: TimeBeginPeriodFn = std::mem::transmute(proc);
-                    if time_begin(1) == 0 {
-                        self.active_mode = mode;
-                        self.active_100ns = desired_100ns;
-                        self.used_winmm_fallback = true;
-                        return Ok(());
-                    }
-                }
+        if let Some(winmm) = winmm_api() {
+            if unsafe { (winmm.begin)(1) } == 0 {
+                self.active_mode = mode;
+                self.active_100ns = desired_100ns;
+                self.used_winmm_fallback = true;
+                return Ok(());
             }
         }
 
@@ -79,13 +98,9 @@ impl TimerResolutionGuard {
             self.active_100ns = 0;
         }
         if self.used_winmm_fallback {
-            unsafe {
-                let h_winmm = GetModuleHandleA(b"winmm.dll\0".as_ptr());
-                if !h_winmm.is_null() {
-                    if let Some(proc) = GetProcAddress(h_winmm, b"timeEndPeriod\0".as_ptr()) {
-                        let time_end: TimeEndPeriodFn = std::mem::transmute(proc);
-                        let _ = time_end(1);
-                    }
+            if let Some(winmm) = winmm_api() {
+                unsafe {
+                    let _ = (winmm.end)(1);
                 }
             }
             self.used_winmm_fallback = false;

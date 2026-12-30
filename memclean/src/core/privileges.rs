@@ -1,3 +1,4 @@
+use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, LUID};
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, GetTokenInformation, LookupPrivilegeValueW, TokenElevation,
@@ -24,16 +25,15 @@ pub fn enable_memory_privileges() -> Result<(), String> {
             return Err(format!("OpenProcessToken failed with code {}", GetLastError()));
         }
 
-        let privileges = [
-            "SeProfileSingleProcessPrivilege",
-            "SeIncreaseQuotaPrivilege",
-            "SeDebugPrivilege",
+        let privileges: [*const u16; 3] = [
+            windows_sys::w!("SeProfileSingleProcessPrivilege"),
+            windows_sys::w!("SeIncreaseQuotaPrivilege"),
+            windows_sys::w!("SeDebugPrivilege"),
         ];
 
         for priv_name in privileges {
-            let wide = encode_wide(priv_name);
             let mut luid = LUID { LowPart: 0, HighPart: 0 };
-            if LookupPrivilegeValueW(std::ptr::null(), wide.as_ptr(), &mut luid) != 0 {
+            if LookupPrivilegeValueW(std::ptr::null(), priv_name, &mut luid) != 0 {
                 let mut tp = TOKEN_PRIVILEGES {
                     PrivilegeCount: 1,
                     Privileges: [LUID_AND_ATTRIBUTES {
@@ -57,9 +57,12 @@ pub fn enable_memory_privileges() -> Result<(), String> {
     }
 }
 
-/// Check if current process token has elevated / Administrator privileges
+static IS_ELEVATED_CACHE: OnceLock<bool> = OnceLock::new();
+
+/// Check if current process token has elevated / Administrator privileges.
+/// Cached once per process since Windows process token elevation is immutable.
 pub fn is_elevated() -> bool {
-    unsafe {
+    *IS_ELEVATED_CACHE.get_or_init(|| unsafe {
         let mut token: HANDLE = std::ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
             return false;
@@ -78,7 +81,7 @@ pub fn is_elevated() -> bool {
         CloseHandle(token);
 
         res != 0 && elevation.TokenIsElevated != 0
-    }
+    })
 }
 
 /// Relaunch current executable with elevated Administrator privileges via UAC ShellExecuteW
@@ -86,7 +89,6 @@ pub fn relaunch_as_admin(args: &[String]) -> Result<(), String> {
     let current_exe = std::env::current_exe().map_err(|e| format!("Failed to get current_exe: {}", e))?;
     let exe_str = current_exe.to_str().ok_or_else(|| "Invalid exe path UTF-8".to_string())?;
 
-    let wide_verb = encode_wide("runas");
     let wide_file = encode_wide(exe_str);
     let params_str = args.join(" ");
     let wide_params = if params_str.is_empty() {
@@ -98,7 +100,7 @@ pub fn relaunch_as_admin(args: &[String]) -> Result<(), String> {
     unsafe {
         let h_inst = ShellExecuteW(
             std::ptr::null_mut(),
-            wide_verb.as_ptr(),
+            windows_sys::w!("runas"),
             wide_file.as_ptr(),
             if wide_params.is_empty() {
                 std::ptr::null()

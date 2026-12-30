@@ -3,6 +3,7 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
+use std::sync::OnceLock;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 
 type InternetOpenAFn = unsafe extern "system" fn(
@@ -56,6 +57,25 @@ pub struct ReleaseInfo {
     pub release_notes: String,
 }
 
+#[derive(Deserialize)]
+struct GithubAsset {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    browser_download_url: String,
+}
+
+#[derive(Deserialize)]
+struct GithubReleasePayload {
+    tag_name: Option<String>,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
 struct WinINet {
     open: InternetOpenAFn,
     close: InternetCloseHandleFn,
@@ -64,88 +84,81 @@ struct WinINet {
     set_option: InternetSetOptionAFn,
 }
 
+static WININET_API: OnceLock<Result<WinINet, &'static str>> = OnceLock::new();
+
 impl WinINet {
-    fn load() -> Result<Self, String> {
-        unsafe {
-            let h_mod = LoadLibraryA(b"wininet.dll\0".as_ptr());
-            if h_mod.is_null() {
-                return Err("Failed to load wininet.dll".to_string());
-            }
+    fn get() -> Result<&'static Self, String> {
+        WININET_API
+            .get_or_init(|| unsafe {
+                let h_mod = LoadLibraryA(b"wininet.dll\0".as_ptr());
+                if h_mod.is_null() {
+                    return Err("Failed to load wininet.dll");
+                }
 
-            let p_open = GetProcAddress(h_mod, b"InternetOpenA\0".as_ptr())
-                .ok_or("Failed to resolve InternetOpenA")?;
-            let p_close = GetProcAddress(h_mod, b"InternetCloseHandle\0".as_ptr())
-                .ok_or("Failed to resolve InternetCloseHandle")?;
-            let p_open_url = GetProcAddress(h_mod, b"InternetOpenUrlA\0".as_ptr())
-                .ok_or("Failed to resolve InternetOpenUrlA")?;
-            let p_read_file = GetProcAddress(h_mod, b"InternetReadFile\0".as_ptr())
-                .ok_or("Failed to resolve InternetReadFile")?;
-            let p_set_option = GetProcAddress(h_mod, b"InternetSetOptionA\0".as_ptr())
-                .ok_or("Failed to resolve InternetSetOptionA")?;
+                let p_open = GetProcAddress(h_mod, b"InternetOpenA\0".as_ptr())
+                    .ok_or("Failed to resolve InternetOpenA")?;
+                let p_close = GetProcAddress(h_mod, b"InternetCloseHandle\0".as_ptr())
+                    .ok_or("Failed to resolve InternetCloseHandle")?;
+                let p_open_url = GetProcAddress(h_mod, b"InternetOpenUrlA\0".as_ptr())
+                    .ok_or("Failed to resolve InternetOpenUrlA")?;
+                let p_read_file = GetProcAddress(h_mod, b"InternetReadFile\0".as_ptr())
+                    .ok_or("Failed to resolve InternetReadFile")?;
+                let p_set_option = GetProcAddress(h_mod, b"InternetSetOptionA\0".as_ptr())
+                    .ok_or("Failed to resolve InternetSetOptionA")?;
 
-            Ok(Self {
-                open: std::mem::transmute(p_open),
-                close: std::mem::transmute(p_close),
-                open_url: std::mem::transmute(p_open_url),
-                read_file: std::mem::transmute(p_read_file),
-                set_option: std::mem::transmute(p_set_option),
+                Ok(Self {
+                    open: std::mem::transmute(p_open),
+                    close: std::mem::transmute(p_close),
+                    open_url: std::mem::transmute(p_open_url),
+                    read_file: std::mem::transmute(p_read_file),
+                    set_option: std::mem::transmute(p_set_option),
+                })
             })
-        }
+            .as_ref()
+            .map_err(|e| (*e).to_string())
     }
 }
 
 pub fn parse_semver(tag: &str) -> (u32, u32, u32) {
-    let clean = tag.trim().trim_start_matches(|c| c == 'v' || c == 'V');
-    let parts: Vec<&str> = clean.split('.').collect();
-    let major = parts.get(0).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let minor = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let patch = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let clean = tag.trim().trim_start_matches(['v', 'V']);
+    let mut parts = clean.split('.');
+    let major = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     (major, minor, patch)
 }
 
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
-    let curr = parse_semver(current);
-    let late = parse_semver(latest);
-    late > curr
+    parse_semver(latest) > parse_semver(current)
 }
 
 pub fn parse_github_release_json(json_str: &str) -> Result<ReleaseInfo, String> {
-    let val: serde_json::Value =
+    let payload: GithubReleasePayload =
         serde_json::from_str(json_str).map_err(|e| format!("Invalid JSON: {}", e))?;
 
-    let tag_name = val["tag_name"]
-        .as_str()
-        .ok_or("Missing tag_name")?
-        .to_string();
-    let html_url = val["html_url"].as_str().unwrap_or("").to_string();
-    let release_notes = val["body"].as_str().unwrap_or("").to_string();
-
+    let tag_name = payload.tag_name.ok_or("Missing tag_name")?;
     let mut setup_download_url = None;
     let mut portable_download_url = None;
 
-    if let Some(assets) = val["assets"].as_array() {
-        for asset in assets {
-            if let (Some(name), Some(url)) = (asset["name"].as_str(), asset["browser_download_url"].as_str()) {
-                if name.eq_ignore_ascii_case("MemClean_Setup.exe") {
-                    setup_download_url = Some(url.to_string());
-                } else if name.eq_ignore_ascii_case("memclean.exe") {
-                    portable_download_url = Some(url.to_string());
-                }
-            }
+    for asset in payload.assets {
+        if asset.name.eq_ignore_ascii_case("MemClean_Setup.exe") {
+            setup_download_url = Some(asset.browser_download_url);
+        } else if asset.name.eq_ignore_ascii_case("memclean.exe") {
+            portable_download_url = Some(asset.browser_download_url);
         }
     }
 
     Ok(ReleaseInfo {
         tag_name,
-        html_url,
+        html_url: payload.html_url,
         setup_download_url,
         portable_download_url,
-        release_notes,
+        release_notes: payload.body.unwrap_or_default(),
     })
 }
 
 fn http_get(url: &str) -> Result<Vec<u8>, String> {
-    let inet = WinINet::load()?;
+    let inet = WinINet::get()?;
     let user_agent = b"MemClean-App\0";
     let h_internet = unsafe {
         (inet.open)(
@@ -196,7 +209,7 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
         return Err("InternetOpenUrlA failed".to_string());
     }
 
-    let mut body = Vec::new();
+    let mut body = Vec::with_capacity(8192);
     let mut buffer = [0u8; 8192];
     let mut bytes_read = 0u32;
 

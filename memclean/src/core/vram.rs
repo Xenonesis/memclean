@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -31,6 +32,34 @@ pub struct D3DKMT_TRIMPROCESSCOMMITMENT {
 type D3DKMTTrimProcessCommitmentFn =
     unsafe extern "system" fn(params: *mut D3DKMT_TRIMPROCESSCOMMITMENT) -> i32;
 
+static D3DKMT_TRIM_FN: OnceLock<Option<D3DKMTTrimProcessCommitmentFn>> = OnceLock::new();
+static CREATE_DXGI_FACTORY1_FN: OnceLock<Option<CreateDXGIFactory1Fn>> = OnceLock::new();
+
+fn d3dkmt_trim_fn() -> Option<D3DKMTTrimProcessCommitmentFn> {
+    *D3DKMT_TRIM_FN.get_or_init(|| unsafe {
+        let mut h_gdi32 = GetModuleHandleA(b"gdi32.dll\0".as_ptr());
+        if h_gdi32.is_null() {
+            h_gdi32 = LoadLibraryA(b"gdi32.dll\0".as_ptr());
+        }
+        if h_gdi32.is_null() {
+            return None;
+        }
+        GetProcAddress(h_gdi32, b"D3DKMTTrimProcessCommitment\0".as_ptr())
+            .map(|p| std::mem::transmute(p))
+    })
+}
+
+fn create_dxgi_factory1_fn() -> Option<CreateDXGIFactory1Fn> {
+    *CREATE_DXGI_FACTORY1_FN.get_or_init(|| unsafe {
+        let h_dxgi = LoadLibraryA(b"dxgi.dll\0".as_ptr());
+        if h_dxgi.is_null() {
+            return None;
+        }
+        GetProcAddress(h_dxgi, b"CreateDXGIFactory1\0".as_ptr())
+            .map(|p| std::mem::transmute(p))
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GpuAdapterInfo {
     pub index: u32,
@@ -51,25 +80,18 @@ pub struct VramTrimReport {
 
 /// Trims GPU VRAM commitment for a single process given its PID
 pub fn trim_process_vram(pid: u32) -> Result<u64, String> {
+    let trim_fn = d3dkmt_trim_fn()
+        .ok_or_else(|| "D3DKMTTrimProcessCommitment not supported on this Windows driver".to_string())?;
+
     unsafe {
-        let h_gdi32 = GetModuleHandleA(b"gdi32.dll\0".as_ptr());
-        if h_gdi32.is_null() {
-            return Err("Failed to obtain gdi32.dll handle".to_string());
-        }
-
-        let proc_addr = GetProcAddress(h_gdi32, b"D3DKMTTrimProcessCommitment\0".as_ptr());
-        if proc_addr.is_none() {
-            return Err("D3DKMTTrimProcessCommitment not supported on this Windows driver".to_string());
-        }
-
-        let trim_fn: D3DKMTTrimProcessCommitmentFn = std::mem::transmute(proc_addr);
-
-        let h_proc = if pid == GetCurrentProcessId() {
+        let own_pid = GetCurrentProcessId();
+        let is_self = pid == own_pid;
+        let h_proc = if is_self {
             GetCurrentProcess()
         } else {
-            let h = OpenProcess(PROCESS_ALL_ACCESS, 0, pid);
+            let h = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION, 0, pid);
             if h.is_null() {
-                OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION, 0, pid)
+                OpenProcess(PROCESS_ALL_ACCESS, 0, pid)
             } else {
                 h
             }
@@ -89,7 +111,7 @@ pub fn trim_process_vram(pid: u32) -> Result<u64, String> {
 
         let status = trim_fn(&mut params);
 
-        if pid != GetCurrentProcessId() && !h_proc.is_null() {
+        if !is_self {
             CloseHandle(h_proc);
         }
 
@@ -104,6 +126,9 @@ pub fn trim_process_vram(pid: u32) -> Result<u64, String> {
 /// Trims GPU video memory commitments across all eligible running processes
 pub fn trim_all_vram(exclusions: &[String]) -> VramTrimReport {
     let mut report = VramTrimReport::default();
+    if d3dkmt_trim_fn().is_none() {
+        return report;
+    }
 
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -123,10 +148,8 @@ pub fn trim_all_vram(exclusions: &[String]) -> VramTrimReport {
                         .iter()
                         .position(|&c| c == 0)
                         .unwrap_or(entry.szExeFile.len());
-                    let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
 
-                    let is_excluded = exclusions.iter().any(|ex| ex.to_lowercase() == name);
-                    if !is_excluded {
+                    if !crate::core::utf16_matches_any_exclusion(&entry.szExeFile[..len], exclusions) {
                         if let Ok(bytes) = trim_process_vram(pid) {
                             report.processes_trimmed += 1;
                             report.bytes_decommitted += bytes;
@@ -208,19 +231,11 @@ type CreateDXGIFactory1Fn =
 /// Enumerate physical GPU adapters and their video memory allocations
 pub fn get_gpu_adapters() -> Vec<GpuAdapterInfo> {
     let mut adapters = Vec::new();
+    let Some(create_factory) = create_dxgi_factory1_fn() else {
+        return adapters;
+    };
 
     unsafe {
-        let h_dxgi = LoadLibraryA(b"dxgi.dll\0".as_ptr());
-        if h_dxgi.is_null() {
-            return adapters;
-        }
-
-        let proc = GetProcAddress(h_dxgi, b"CreateDXGIFactory1\0".as_ptr());
-        if proc.is_none() {
-            return adapters;
-        }
-
-        let create_factory: CreateDXGIFactory1Fn = std::mem::transmute(proc);
         let mut factory_ptr: *mut c_void = std::ptr::null_mut();
 
         if create_factory(IID_IDXGI_FACTORY1.as_ptr() as _, &mut factory_ptr) != 0 || factory_ptr.is_null() {

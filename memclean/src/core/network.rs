@@ -5,8 +5,17 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, KEY_READ, REG_DWORD,
 };
 
-const SYSTEM_PROFILE_PATH: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile";
-const TCP_INTERFACES_PATH: &str = "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces";
+const SYSTEM_PROFILE_PATH_W: *const u16 =
+    windows_sys::w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile");
+const TCP_INTERFACES_PATH_W: *const u16 =
+    windows_sys::w!("SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces");
+
+const VAL_NET_THROTTLING_W: *const u16 = windows_sys::w!("NetworkThrottlingIndex");
+const VAL_SYS_RESP_W: *const u16 = windows_sys::w!("SystemResponsiveness");
+const VAL_DHCP_IP_W: *const u16 = windows_sys::w!("DhcpIPAddress");
+const VAL_IP_ADDR_W: *const u16 = windows_sys::w!("IPAddress");
+const VAL_TCP_ACK_W: *const u16 = windows_sys::w!("TcpAckFrequency");
+const VAL_TCP_NODELAY_W: *const u16 = windows_sys::w!("TCPNoDelay");
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct NetworkBackupState {
@@ -68,34 +77,26 @@ pub fn get_backup_path() -> PathBuf {
     }
 }
 
-// Helper: Open a registry key under HKLM
-unsafe fn open_key(sub_path: &str, access: u32) -> Option<HKEY> {
-    let wide_path: Vec<u16> = sub_path.encode_utf16().chain(std::iter::once(0)).collect();
+// Helper: Open a registry key under `parent` using a NUL-terminated UTF-16 pointer
+unsafe fn open_key_w(parent: HKEY, sub_path_w: *const u16, access: u32) -> Option<HKEY> {
     let mut hkey: HKEY = std::mem::zeroed();
-    let res = RegOpenKeyExW(
-        HKEY_LOCAL_MACHINE,
-        wide_path.as_ptr(),
-        0,
-        access,
-        &mut hkey,
-    );
-    if res == 0 && hkey != 0 as _ {
+    let res = RegOpenKeyExW(parent, sub_path_w, 0, access, &mut hkey);
+    if res == 0 && !hkey.is_null() {
         Some(hkey)
     } else {
         None
     }
 }
 
-// Helper: Read a DWORD value
-unsafe fn read_dword(hkey: HKEY, value_name: &str) -> Option<u32> {
-    let wide_name: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+// Helper: Read a DWORD value using a NUL-terminated UTF-16 value name
+unsafe fn read_dword_w(hkey: HKEY, value_name_w: *const u16) -> Option<u32> {
     let mut val: u32 = 0;
     let mut val_type: u32 = 0;
     let mut val_size: u32 = std::mem::size_of::<u32>() as u32;
 
     let res = RegQueryValueExW(
         hkey,
-        wide_name.as_ptr(),
+        value_name_w,
         std::ptr::null_mut(),
         &mut val_type,
         &mut val as *mut u32 as _,
@@ -108,37 +109,43 @@ unsafe fn read_dword(hkey: HKEY, value_name: &str) -> Option<u32> {
     }
 }
 
-// Helper: Read a string value
-unsafe fn read_string(hkey: HKEY, value_name: &str) -> Option<String> {
-    let wide_name: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+// Helper: Read a string value using a NUL-terminated UTF-16 value name
+unsafe fn read_string_w(hkey: HKEY, value_name_w: *const u16) -> Option<String> {
     let mut buf = [0u16; 256];
     let mut val_type: u32 = 0;
     let mut val_size: u32 = (buf.len() * 2) as u32;
 
     let res = RegQueryValueExW(
         hkey,
-        wide_name.as_ptr(),
+        value_name_w,
         std::ptr::null_mut(),
         &mut val_type,
         buf.as_mut_ptr() as _,
         &mut val_size,
     );
     if res == 0 && (val_type == 1 || val_type == 2) {
-        let len = (val_size as usize / 2).saturating_sub(1);
+        let mut len = val_size as usize / 2;
+        while len > 0 && buf[len - 1] == 0 {
+            len -= 1;
+        }
         let s = String::from_utf16_lossy(&buf[..len]);
-        if !s.trim().is_empty() {
-            return Some(s.trim().to_string());
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(if trimmed.len() == s.len() {
+                s
+            } else {
+                trimmed.to_string()
+            });
         }
     }
     None
 }
 
-// Helper: Write a DWORD value
-unsafe fn write_dword(hkey: HKEY, value_name: &str, val: u32) -> bool {
-    let wide_name: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+// Helper: Write a DWORD value using a NUL-terminated UTF-16 value name
+unsafe fn write_dword_w(hkey: HKEY, value_name_w: *const u16, val: u32) -> bool {
     let res = RegSetValueExW(
         hkey,
-        wide_name.as_ptr(),
+        value_name_w,
         0,
         REG_DWORD,
         &val as *const u32 as _,
@@ -147,41 +154,47 @@ unsafe fn write_dword(hkey: HKEY, value_name: &str, val: u32) -> bool {
     res == 0
 }
 
-// Helper: Delete a value
-unsafe fn delete_value(hkey: HKEY, value_name: &str) -> bool {
-    let wide_name: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
-    let res = RegDeleteValueW(hkey, wide_name.as_ptr());
-    res == 0
+// Helper: Delete a value using a NUL-terminated UTF-16 value name
+unsafe fn delete_value_w(hkey: HKEY, value_name_w: *const u16) -> bool {
+    RegDeleteValueW(hkey, value_name_w) == 0
 }
 
-// Enumerate interface GUIDs under TCP_INTERFACES_PATH
-unsafe fn list_interface_guids() -> Vec<String> {
-    let mut guids = Vec::new();
-    if let Some(hkey) = open_key(TCP_INTERFACES_PATH, KEY_READ) {
-        let mut index = 0;
-        let mut name_buf = [0u16; 256];
-        loop {
-            let mut name_len = name_buf.len() as u32;
-            let ret = RegEnumKeyExW(
-                hkey,
-                index,
-                name_buf.as_mut_ptr(),
-                &mut name_len,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-            if ret != 0 {
-                break;
-            }
-            let guid_str = String::from_utf16_lossy(&name_buf[..name_len as usize]);
-            guids.push(guid_str);
-            index += 1;
+// Visit each interface subkey directly under the opened TCP_INTERFACES_PATH parent key
+unsafe fn for_each_interface_key<F>(child_access: u32, mut f: F)
+where
+    F: FnMut(&[u16], HKEY),
+{
+    let Some(parent) = open_key_w(HKEY_LOCAL_MACHINE, TCP_INTERFACES_PATH_W, KEY_READ) else {
+        return;
+    };
+
+    let mut index = 0;
+    let mut name_buf = [0u16; 256];
+    loop {
+        let mut name_len = (name_buf.len() - 1) as u32;
+        let ret = RegEnumKeyExW(
+            parent,
+            index,
+            name_buf.as_mut_ptr(),
+            &mut name_len,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        if ret != 0 {
+            break;
         }
-        RegCloseKey(hkey);
+        let len = name_len as usize;
+        name_buf[len] = 0;
+        if let Some(child) = open_key_w(parent, name_buf.as_ptr(), child_access) {
+            f(&name_buf[..len], child);
+            RegCloseKey(child);
+        }
+        index += 1;
     }
-    guids
+
+    RegCloseKey(parent);
 }
 
 /// Query current system network settings
@@ -190,48 +203,43 @@ pub fn get_network_status() -> NetworkStatus {
         let mut throttling = None;
         let mut responsiveness = None;
 
-        if let Some(hkey) = open_key(SYSTEM_PROFILE_PATH, KEY_READ) {
-            throttling = read_dword(hkey, "NetworkThrottlingIndex");
-            responsiveness = read_dword(hkey, "SystemResponsiveness");
+        if let Some(hkey) = open_key_w(HKEY_LOCAL_MACHINE, SYSTEM_PROFILE_PATH_W, KEY_READ) {
+            throttling = read_dword_w(hkey, VAL_NET_THROTTLING_W);
+            responsiveness = read_dword_w(hkey, VAL_SYS_RESP_W);
             RegCloseKey(hkey);
         }
 
         let is_throttling_disabled = throttling == Some(0xFFFFFFFF);
         let is_responsiveness_maximized = responsiveness == Some(0);
 
-        let guids = list_interface_guids();
         let mut interfaces = Vec::new();
         let mut active_count = 0;
         let mut optimized_count = 0;
 
-        for guid in guids {
-            let sub_path = format!("{}\\{}", TCP_INTERFACES_PATH, guid);
-            if let Some(hkey) = open_key(&sub_path, KEY_READ) {
-                let ip = read_string(hkey, "DhcpIPAddress")
-                    .or_else(|| read_string(hkey, "IPAddress"));
-                let ack = read_dword(hkey, "TcpAckFrequency");
-                let nagle = read_dword(hkey, "TCPNoDelay");
+        for_each_interface_key(KEY_READ, |guid_w, hkey| {
+            let ip = read_string_w(hkey, VAL_DHCP_IP_W)
+                .or_else(|| read_string_w(hkey, VAL_IP_ADDR_W));
+            let ack = read_dword_w(hkey, VAL_TCP_ACK_W);
+            let nagle = read_dword_w(hkey, VAL_TCP_NODELAY_W);
 
-                let has_ip = ip.as_ref().map(|s| s != "0.0.0.0" && !s.is_empty()).unwrap_or(false);
-                if has_ip {
-                    active_count += 1;
-                }
-
-                let is_opt = ack == Some(1) && nagle == Some(1);
-                if is_opt {
-                    optimized_count += 1;
-                }
-
-                interfaces.push(InterfaceStatus {
-                    guid,
-                    ip_address: ip,
-                    tcp_ack_frequency: ack,
-                    tcp_no_delay: nagle,
-                    is_optimized: is_opt,
-                });
-                RegCloseKey(hkey);
+            let has_ip = ip.as_ref().map(|s| s != "0.0.0.0" && !s.is_empty()).unwrap_or(false);
+            if has_ip {
+                active_count += 1;
             }
-        }
+
+            let is_opt = ack == Some(1) && nagle == Some(1);
+            if is_opt {
+                optimized_count += 1;
+            }
+
+            interfaces.push(InterfaceStatus {
+                guid: String::from_utf16_lossy(guid_w),
+                ip_address: ip,
+                tcp_ack_frequency: ack,
+                tcp_no_delay: nagle,
+                is_optimized: is_opt,
+            });
+        });
 
         let backup_exists = get_backup_path().exists();
 
@@ -267,9 +275,9 @@ pub fn optimize_network() -> Result<NetworkOptimizationReport, String> {
                 system_responsiveness: current.system_responsiveness,
                 interfaces: current
                     .interfaces
-                    .iter()
+                    .into_iter()
                     .map(|iface| InterfaceBackup {
-                        guid: iface.guid.clone(),
+                        guid: iface.guid,
                         tcp_ack_frequency: iface.tcp_ack_frequency,
                         tcp_no_delay: iface.tcp_no_delay,
                     })
@@ -286,30 +294,26 @@ pub fn optimize_network() -> Result<NetworkOptimizationReport, String> {
         }
 
         // 2. Apply Multimedia SystemProfile tweaks
-        let (throttling_updated, responsiveness_updated) = if let Some(hkey) = open_key(SYSTEM_PROFILE_PATH, KEY_ALL_ACCESS) {
-            let t = write_dword(hkey, "NetworkThrottlingIndex", 0xFFFFFFFF);
-            let r = write_dword(hkey, "SystemResponsiveness", 0);
-            RegCloseKey(hkey);
-            (t, r)
-        } else {
-            return Err("Failed to open SystemProfile registry key for writing (Administrator privileges required)".to_string());
-        };
+        let (throttling_updated, responsiveness_updated) =
+            if let Some(hkey) = open_key_w(HKEY_LOCAL_MACHINE, SYSTEM_PROFILE_PATH_W, KEY_ALL_ACCESS) {
+                let t = write_dword_w(hkey, VAL_NET_THROTTLING_W, 0xFFFFFFFF);
+                let r = write_dword_w(hkey, VAL_SYS_RESP_W, 0);
+                RegCloseKey(hkey);
+                (t, r)
+            } else {
+                return Err("Failed to open SystemProfile registry key for writing (Administrator privileges required)".to_string());
+            };
 
         // 3. Apply TCP stack tweaks to all active / valid interfaces
-        let guids = list_interface_guids();
         let mut interfaces_updated = 0;
 
-        for guid in guids {
-            let sub_path = format!("{}\\{}", TCP_INTERFACES_PATH, guid);
-            if let Some(hkey) = open_key(&sub_path, KEY_ALL_ACCESS) {
-                let ack_ok = write_dword(hkey, "TcpAckFrequency", 1);
-                let nagle_ok = write_dword(hkey, "TCPNoDelay", 1);
-                if ack_ok && nagle_ok {
-                    interfaces_updated += 1;
-                }
-                RegCloseKey(hkey);
+        for_each_interface_key(KEY_ALL_ACCESS, |_guid_w, hkey| {
+            let ack_ok = write_dword_w(hkey, VAL_TCP_ACK_W, 1);
+            let nagle_ok = write_dword_w(hkey, VAL_TCP_NODELAY_W, 1);
+            if ack_ok && nagle_ok {
+                interfaces_updated += 1;
             }
-        }
+        });
 
         Ok(NetworkOptimizationReport {
             throttling_updated,
@@ -333,56 +337,54 @@ pub fn restore_network_defaults() -> Result<NetworkRestoreReport, String> {
         };
 
         // 1. Restore SystemProfile
-        let (throttling_restored, responsiveness_restored) = if let Some(hkey) = open_key(SYSTEM_PROFILE_PATH, KEY_ALL_ACCESS) {
-            let target_throttle = backup_opt
-                .as_ref()
-                .and_then(|b| b.network_throttling_index)
-                .unwrap_or(10); // Standard Windows default is 10
-            let target_resp = backup_opt
-                .as_ref()
-                .and_then(|b| b.system_responsiveness)
-                .unwrap_or(20); // Standard Windows default is 20
+        let (throttling_restored, responsiveness_restored) =
+            if let Some(hkey) = open_key_w(HKEY_LOCAL_MACHINE, SYSTEM_PROFILE_PATH_W, KEY_ALL_ACCESS) {
+                let target_throttle = backup_opt
+                    .as_ref()
+                    .and_then(|b| b.network_throttling_index)
+                    .unwrap_or(10); // Standard Windows default is 10
+                let target_resp = backup_opt
+                    .as_ref()
+                    .and_then(|b| b.system_responsiveness)
+                    .unwrap_or(20); // Standard Windows default is 20
 
-            let t = write_dword(hkey, "NetworkThrottlingIndex", target_throttle);
-            let r = write_dword(hkey, "SystemResponsiveness", target_resp);
-            RegCloseKey(hkey);
-            (t, r)
-        } else {
-            return Err("Failed to open SystemProfile registry key for writing (Administrator privileges required)".to_string());
-        };
+                let t = write_dword_w(hkey, VAL_NET_THROTTLING_W, target_throttle);
+                let r = write_dword_w(hkey, VAL_SYS_RESP_W, target_resp);
+                RegCloseKey(hkey);
+                (t, r)
+            } else {
+                return Err("Failed to open SystemProfile registry key for writing (Administrator privileges required)".to_string());
+            };
 
         // 2. Restore Interfaces
         let mut interfaces_restored = 0;
-        let guids = list_interface_guids();
 
-        for guid in guids {
-            let sub_path = format!("{}\\{}", TCP_INTERFACES_PATH, guid);
-            if let Some(hkey) = open_key(&sub_path, KEY_ALL_ACCESS) {
-                let matched_backup = backup_opt
-                    .as_ref()
-                    .and_then(|b| b.interfaces.iter().find(|i| i.guid == guid));
+        for_each_interface_key(KEY_ALL_ACCESS, |guid_w, hkey| {
+            let matched_backup = backup_opt.as_ref().and_then(|b| {
+                b.interfaces
+                    .iter()
+                    .find(|i| crate::core::utf16_eq_ascii(guid_w, &i.guid))
+            });
 
-                if let Some(ib) = matched_backup {
-                    if let Some(ack) = ib.tcp_ack_frequency {
-                        let _ = write_dword(hkey, "TcpAckFrequency", ack);
-                    } else {
-                        let _ = delete_value(hkey, "TcpAckFrequency");
-                    }
-
-                    if let Some(nagle) = ib.tcp_no_delay {
-                        let _ = write_dword(hkey, "TCPNoDelay", nagle);
-                    } else {
-                        let _ = delete_value(hkey, "TCPNoDelay");
-                    }
+            if let Some(ib) = matched_backup {
+                if let Some(ack) = ib.tcp_ack_frequency {
+                    let _ = write_dword_w(hkey, VAL_TCP_ACK_W, ack);
                 } else {
-                    // Default fallback: remove the tweaks so Windows uses default behavior
-                    let _ = delete_value(hkey, "TcpAckFrequency");
-                    let _ = delete_value(hkey, "TCPNoDelay");
+                    let _ = delete_value_w(hkey, VAL_TCP_ACK_W);
                 }
-                interfaces_restored += 1;
-                RegCloseKey(hkey);
+
+                if let Some(nagle) = ib.tcp_no_delay {
+                    let _ = write_dword_w(hkey, VAL_TCP_NODELAY_W, nagle);
+                } else {
+                    let _ = delete_value_w(hkey, VAL_TCP_NODELAY_W);
+                }
+            } else {
+                // Default fallback: remove the tweaks so Windows uses default behavior
+                let _ = delete_value_w(hkey, VAL_TCP_ACK_W);
+                let _ = delete_value_w(hkey, VAL_TCP_NODELAY_W);
             }
-        }
+            interfaces_restored += 1;
+        });
 
         let used_backup = backup_opt.is_some();
         if backup_path.exists() {

@@ -1,4 +1,5 @@
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
 type NtSetSystemInformationFn = unsafe extern "system" fn(
@@ -26,6 +27,61 @@ type NtQueryTimerResolutionFn = unsafe extern "system" fn(
     current_resolution: *mut u32,
 ) -> i32;
 
+struct NtdllApi {
+    query_sys_info: Option<NtQuerySystemInformationFn>,
+    set_sys_info: Option<NtSetSystemInformationFn>,
+    set_timer_res: Option<NtSetTimerResolutionFn>,
+    query_timer_res: Option<NtQueryTimerResolutionFn>,
+}
+
+static NTDLL_API: OnceLock<Option<NtdllApi>> = OnceLock::new();
+
+fn api() -> Option<&'static NtdllApi> {
+    NTDLL_API
+        .get_or_init(|| unsafe {
+            let h_ntdll = GetModuleHandleA(b"ntdll.dll\0".as_ptr());
+            if h_ntdll.is_null() {
+                return None;
+            }
+            Some(NtdllApi {
+                query_sys_info: GetProcAddress(h_ntdll, b"NtQuerySystemInformation\0".as_ptr())
+                    .map(|p| std::mem::transmute(p)),
+                set_sys_info: GetProcAddress(h_ntdll, b"NtSetSystemInformation\0".as_ptr())
+                    .map(|p| std::mem::transmute(p)),
+                set_timer_res: GetProcAddress(h_ntdll, b"NtSetTimerResolution\0".as_ptr())
+                    .map(|p| std::mem::transmute(p)),
+                query_timer_res: GetProcAddress(h_ntdll, b"NtQueryTimerResolution\0".as_ptr())
+                    .map(|p| std::mem::transmute(p)),
+            })
+        })
+        .as_ref()
+}
+
+/// Cached direct call to `ntdll!NtQuerySystemInformation`.
+pub(crate) unsafe fn nt_query_system_information(
+    class: u32,
+    info: *mut c_void,
+    len: u32,
+    ret_len: *mut u32,
+) -> Result<i32, String> {
+    let f = api()
+        .and_then(|a| a.query_sys_info)
+        .ok_or_else(|| "Failed to resolve NtQuerySystemInformation in ntdll".to_string())?;
+    Ok(f(class, info, len, ret_len))
+}
+
+/// Cached direct call to `ntdll!NtSetSystemInformation`.
+pub(crate) unsafe fn nt_set_system_information(
+    class: u32,
+    info: *const c_void,
+    len: u32,
+) -> Result<i32, String> {
+    let f = api()
+        .and_then(|a| a.set_sys_info)
+        .ok_or_else(|| "Failed to resolve NtSetSystemInformation in ntdll".to_string())?;
+    Ok(f(class, info, len))
+}
+
 #[repr(C)]
 #[derive(Default, Debug, Clone, Copy)]
 pub struct SystemMemoryListInformation {
@@ -41,25 +97,14 @@ pub struct SystemMemoryListInformation {
 
 pub fn query_system_memory_list() -> Result<SystemMemoryListInformation, String> {
     unsafe {
-        let h_ntdll = GetModuleHandleA(b"ntdll.dll\0".as_ptr());
-        if h_ntdll.is_null() {
-            return Err("Failed to obtain ntdll.dll module handle".to_string());
-        }
-
-        let proc = GetProcAddress(h_ntdll, b"NtQuerySystemInformation\0".as_ptr());
-        if proc.is_none() {
-            return Err("Failed to resolve NtQuerySystemInformation in ntdll".to_string());
-        }
-
-        let nt_query_sys_info: NtQuerySystemInformationFn = std::mem::transmute(proc);
         let mut info = SystemMemoryListInformation::default();
         let mut ret_len = 0u32;
-        let status = nt_query_sys_info(
+        let status = nt_query_system_information(
             SYSTEM_MEMORY_LIST_INFORMATION,
             &mut info as *mut _ as *mut c_void,
             std::mem::size_of::<SystemMemoryListInformation>() as u32,
             &mut ret_len,
-        );
+        )?;
 
         if status >= 0 {
             Ok(info)
@@ -81,23 +126,12 @@ pub enum MemoryListCommand {
 
 fn execute_memory_list_command(command: MemoryListCommand) -> Result<(), String> {
     unsafe {
-        let h_ntdll = GetModuleHandleA(b"ntdll.dll\0".as_ptr());
-        if h_ntdll.is_null() {
-            return Err("Failed to obtain ntdll.dll module handle".to_string());
-        }
-
-        let proc = GetProcAddress(h_ntdll, b"NtSetSystemInformation\0".as_ptr());
-        if proc.is_none() {
-            return Err("Failed to resolve NtSetSystemInformation in ntdll".to_string());
-        }
-
-        let nt_set_system_info: NtSetSystemInformationFn = std::mem::transmute(proc);
         let cmd_val = command as u32;
-        let status = nt_set_system_info(
+        let status = nt_set_system_information(
             SYSTEM_MEMORY_LIST_INFORMATION,
             &cmd_val as *const u32 as *const c_void,
             std::mem::size_of::<u32>() as u32,
-        );
+        )?;
 
         if status >= 0 {
             Ok(())
@@ -143,15 +177,9 @@ pub fn trim_system_file_cache() -> Result<(), String> {
 
 pub fn set_timer_resolution(desired_100ns: u32, set: bool) -> Result<u32, String> {
     unsafe {
-        let h_ntdll = GetModuleHandleA(b"ntdll.dll\0".as_ptr());
-        if h_ntdll.is_null() {
-            return Err("Failed to obtain ntdll.dll handle".to_string());
-        }
-        let proc = GetProcAddress(h_ntdll, b"NtSetTimerResolution\0".as_ptr());
-        if proc.is_none() {
-            return Err("Failed to resolve NtSetTimerResolution".to_string());
-        }
-        let nt_set: NtSetTimerResolutionFn = std::mem::transmute(proc);
+        let nt_set = api()
+            .and_then(|a| a.set_timer_res)
+            .ok_or_else(|| "Failed to resolve NtSetTimerResolution".to_string())?;
         let mut cur = 0u32;
         let status = nt_set(desired_100ns, if set { 1 } else { 0 }, &mut cur);
         if status >= 0 {
@@ -164,15 +192,9 @@ pub fn set_timer_resolution(desired_100ns: u32, set: bool) -> Result<u32, String
 
 pub fn query_timer_resolution() -> Result<(u32, u32, u32), String> {
     unsafe {
-        let h_ntdll = GetModuleHandleA(b"ntdll.dll\0".as_ptr());
-        if h_ntdll.is_null() {
-            return Err("Failed to obtain ntdll.dll handle".to_string());
-        }
-        let proc = GetProcAddress(h_ntdll, b"NtQueryTimerResolution\0".as_ptr());
-        if proc.is_none() {
-            return Err("Failed to resolve NtQueryTimerResolution".to_string());
-        }
-        let nt_query: NtQueryTimerResolutionFn = std::mem::transmute(proc);
+        let nt_query = api()
+            .and_then(|a| a.query_timer_res)
+            .ok_or_else(|| "Failed to resolve NtQueryTimerResolution".to_string())?;
         let mut min = 0u32;
         let mut max = 0u32;
         let mut cur = 0u32;

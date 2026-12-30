@@ -8,8 +8,10 @@ pub fn get_user_idle_seconds() -> u64 {
         lii.cbSize = std::mem::size_of::<LASTINPUTINFO>() as u32;
 
         if GetLastInputInfo(&mut lii) != 0 {
-            let now = GetTickCount64();
-            let elapsed_ms = now.saturating_sub(lii.dwTime as u64);
+            // LASTINPUTINFO.dwTime is a 32-bit tick counter matching low 32 bits of GetTickCount64.
+            // Using 32-bit wrapping subtraction handles >49.7 day system uptimes accurately.
+            let now32 = GetTickCount64() as u32;
+            let elapsed_ms = now32.wrapping_sub(lii.dwTime) as u64;
             elapsed_ms / 1000
         } else {
             0

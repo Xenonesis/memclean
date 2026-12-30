@@ -152,9 +152,9 @@ pub fn create_percent_icon_with_config(
             right: 16,
             bottom: 16,
         };
-        let text = format!("{:02}", percent.min(99));
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        DrawTextW(hdc, wide.as_ptr(), wide.len() as i32, &mut rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        let p = percent.min(99);
+        let wide: [u16; 2] = [b'0' as u16 + (p / 10) as u16, b'0' as u16 + (p % 10) as u16];
+        DrawTextW(hdc, wide.as_ptr(), 2, &mut rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         SelectObject(hdc, old_font);
         DeleteObject(font);

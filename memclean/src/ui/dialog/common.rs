@@ -211,8 +211,20 @@ pub unsafe fn card_brush() -> HBRUSH {
 pub unsafe fn surface_brush() -> HBRUSH {
     D_SURFACE_BRUSH
 }
+pub unsafe fn surface_hover_brush() -> HBRUSH {
+    D_SURFACE_HOVER_BRUSH
+}
+pub unsafe fn accent_brush() -> HBRUSH {
+    D_ACCENT_BRUSH
+}
 pub unsafe fn border_pen() -> HPEN {
     D_BORDER_PEN
+}
+pub unsafe fn accent_pen() -> HPEN {
+    D_ACCENT_PEN
+}
+pub unsafe fn divider_pen() -> HPEN {
+    D_DIVIDER_PEN
 }
 
 /// Creates a standard Win32 owner-drawn toggle/button control.

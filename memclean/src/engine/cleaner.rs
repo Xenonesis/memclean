@@ -52,23 +52,21 @@ pub fn perform_clean(config: &AppConfig, force_aggressive: bool) -> CleanResult 
         }
     }
 
-    // 4. Trim Working Sets
+    // 4. Trim Working Sets (zero heap allocations across process scan)
     if config.policy.trim_working_sets || force_aggressive {
-        if let Ok(procs) = process::enumerate_processes() {
-            let fg_pid = if config.policy.game_guard_enabled && !force_aggressive {
-                fg_ctx.map(|ctx| ctx.pid)
-            } else {
-                None
-            };
+        let fg_pid = if config.policy.game_guard_enabled && !force_aggressive {
+            fg_ctx.map(|ctx| ctx.pid)
+        } else {
+            None
+        };
 
-            for p in procs {
-                if !guard::is_protected_process(&p.name, p.pid, fg_pid, &config.exclusions) {
-                    if process::trim_process_working_set(p.pid).is_ok() {
-                        result.processes_trimmed += 1;
-                    }
-                }
+        let _ = process::for_each_user_process(|pid, wide_name| {
+            if !guard::is_protected_process_wide(wide_name, pid, fg_pid, &config.exclusions)
+                && process::trim_process_working_set(pid).is_ok()
+            {
+                result.processes_trimmed += 1;
             }
-        }
+        });
     }
 
     // 5. Kernel Page Combining (de-duplication)
@@ -127,21 +125,19 @@ pub fn combine_pages_only() -> Result<crate::core::combine::CombineResult, Strin
 
 pub fn trim_working_sets_only(config: &AppConfig) -> usize {
     let fg_ctx = guard::get_foreground_context();
+    let fg_pid = if config.policy.game_guard_enabled {
+        fg_ctx.map(|ctx| ctx.pid)
+    } else {
+        None
+    };
     let mut count = 0;
-    if let Ok(procs) = process::enumerate_processes() {
-        let fg_pid = if config.policy.game_guard_enabled {
-            fg_ctx.map(|ctx| ctx.pid)
-        } else {
-            None
-        };
-        for p in procs {
-            if !guard::is_protected_process(&p.name, p.pid, fg_pid, &config.exclusions) {
-                if process::trim_process_working_set(p.pid).is_ok() {
-                    count += 1;
-                }
-            }
+    let _ = process::for_each_user_process(|pid, wide_name| {
+        if !guard::is_protected_process_wide(wide_name, pid, fg_pid, &config.exclusions)
+            && process::trim_process_working_set(pid).is_ok()
+        {
+            count += 1;
         }
-    }
+    });
     count
 }
 

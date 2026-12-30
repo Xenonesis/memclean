@@ -264,10 +264,20 @@ impl TuningConfig {
         if !self.timer_resolution_enabled {
             return TimerResolutionMode::Default;
         }
-        match self.timer_resolution_mode.trim().to_lowercase().as_str() {
-            "0.5ms" | "0.5" | "half" => TimerResolutionMode::HalfMs,
-            "1.0ms" | "1ms" | "1.0" | "one" => TimerResolutionMode::OneMs,
-            _ => TimerResolutionMode::Default,
+        let s = self.timer_resolution_mode.trim();
+        if s.eq_ignore_ascii_case("0.5ms")
+            || s.eq_ignore_ascii_case("0.5")
+            || s.eq_ignore_ascii_case("half")
+        {
+            TimerResolutionMode::HalfMs
+        } else if s.eq_ignore_ascii_case("1.0ms")
+            || s.eq_ignore_ascii_case("1ms")
+            || s.eq_ignore_ascii_case("1.0")
+            || s.eq_ignore_ascii_case("one")
+        {
+            TimerResolutionMode::OneMs
+        } else {
+            TimerResolutionMode::Default
         }
     }
 }

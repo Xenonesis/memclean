@@ -1,21 +1,13 @@
+use crate::core::ntdll;
+use crate::core::process::for_each_user_process;
 use serde::{Deserialize, Serialize};
-use std::ffi::c_void;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::CloseHandle;
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
-
-type NtQuerySystemInformationFn = unsafe extern "system" fn(
-    system_information_class: u32,
-    system_information: *mut c_void,
-    system_information_length: u32,
-    return_length: *mut u32,
-) -> i32;
 
 const SYSTEM_PERFORMANCE_INFORMATION: u32 = 2;
 const SYSTEM_PERF_BUF_SIZE: usize = 312;
@@ -46,6 +38,19 @@ impl StutterRiskLevel {
             Self::Severe => "Severe (Disk Thrashing / Micro-Stutters)",
         }
     }
+
+    #[inline]
+    fn from_hard_faults(hard_faults_per_sec: u64) -> Self {
+        if hard_faults_per_sec > 2000 {
+            Self::Severe
+        } else if hard_faults_per_sec > 500 {
+            Self::Elevated
+        } else if hard_faults_per_sec > 100 {
+            Self::Moderate
+        } else {
+            Self::Smooth
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,27 +74,15 @@ pub struct LiveFaultTelemetry {
 /// Query low-level NT kernel memory performance information
 pub fn query_system_performance() -> Result<SystemPerformanceRaw, String> {
     unsafe {
-        let h_ntdll = GetModuleHandleA(b"ntdll.dll\0".as_ptr());
-        if h_ntdll.is_null() {
-            return Err("Failed to obtain ntdll.dll handle".to_string());
-        }
-
-        let proc = GetProcAddress(h_ntdll, b"NtQuerySystemInformation\0".as_ptr());
-        if proc.is_none() {
-            return Err("Failed to resolve NtQuerySystemInformation in ntdll".to_string());
-        }
-
-        let nt_query_fn: NtQuerySystemInformationFn = std::mem::transmute(proc);
-
         let mut buffer = [0u8; SYSTEM_PERF_BUF_SIZE];
         let mut return_length: u32 = 0;
 
-        let status = nt_query_fn(
+        let status = ntdll::nt_query_system_information(
             SYSTEM_PERFORMANCE_INFORMATION,
             buffer.as_mut_ptr() as _,
             SYSTEM_PERF_BUF_SIZE as u32,
             &mut return_length,
-        );
+        )?;
 
         if status != 0 {
             return Err(format!("NtQuerySystemInformation failed with status: 0x{:08X}", status as u32));
@@ -119,58 +112,47 @@ pub fn query_system_performance() -> Result<SystemPerformanceRaw, String> {
 
 /// Enumerate top processes by cumulative page fault count
 pub fn get_top_faulting_processes(limit: usize) -> Vec<ProcessFaultInfo> {
-    let mut procs = Vec::new();
+    if limit == 0 {
+        return Vec::new();
+    }
 
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
-            return procs;
+    let mut top = Vec::<ProcessFaultInfo>::with_capacity(limit + 1);
+    let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+
+    let _ = for_each_user_process(|pid, wide_name| unsafe {
+        let mut h_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h_proc.is_null() {
+            h_proc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
         }
+        if !h_proc.is_null() {
+            let mut pmc: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            pmc.cb = cb;
 
-        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-
-        if Process32FirstW(snapshot, &mut entry) != 0 {
-            loop {
-                let pid = entry.th32ProcessID;
-                if pid > 4 {
-                    let len = entry
-                        .szExeFile
+            if K32GetProcessMemoryInfo(h_proc, &mut pmc, cb) != 0 {
+                let faults = pmc.PageFaultCount;
+                if top.len() < limit || faults > top[limit - 1].page_fault_count {
+                    let pos = top
                         .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(entry.szExeFile.len());
-                    let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-
-                    let h_proc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
-                    if !h_proc.is_null() {
-                        let mut pmc: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
-                        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-
-                        if GetProcessMemoryInfo(h_proc, &mut pmc, pmc.cb) != 0 {
-                            procs.push(ProcessFaultInfo {
-                                pid,
-                                name,
-                                page_fault_count: pmc.PageFaultCount as u32,
-                            });
-                        }
-                        CloseHandle(h_proc);
+                        .position(|item| faults > item.page_fault_count)
+                        .unwrap_or(top.len());
+                    top.insert(
+                        pos,
+                        ProcessFaultInfo {
+                            pid,
+                            name: String::from_utf16_lossy(wide_name),
+                            page_fault_count: faults,
+                        },
+                    );
+                    if top.len() > limit {
+                        top.pop();
                     }
                 }
-
-                if Process32NextW(snapshot, &mut entry) == 0 {
-                    break;
-                }
             }
+            CloseHandle(h_proc);
         }
+    });
 
-        CloseHandle(snapshot);
-    }
-
-    procs.sort_by(|a, b| b.page_fault_count.cmp(&a.page_fault_count));
-    if procs.len() > limit {
-        procs.truncate(limit);
-    }
-    procs
+    top
 }
 
 /// Sample system memory performance over a duration and compute per-second rates
@@ -181,8 +163,9 @@ pub fn sample_fault_telemetry(duration: Duration) -> Result<LiveFaultTelemetry, 
     std::thread::sleep(duration);
 
     let s2 = query_system_performance()?;
-    let elapsed = t1.elapsed().as_secs_f64();
-    let sample_duration_ms = t1.elapsed().as_millis() as u64;
+    let elapsed_dur = t1.elapsed();
+    let elapsed = elapsed_dur.as_secs_f64().max(1e-6);
+    let sample_duration_ms = elapsed_dur.as_millis() as u64;
 
     let delta_pf = s2.page_fault_count.wrapping_sub(s1.page_fault_count) as f64;
     let delta_hf = s2.page_read_count.wrapping_sub(s1.page_read_count) as f64;
@@ -194,15 +177,7 @@ pub fn sample_fault_telemetry(duration: Duration) -> Result<LiveFaultTelemetry, 
     let hard_fault_io_per_sec = (delta_hf_io / elapsed).max(0.0) as u64;
     let context_switches_per_sec = (delta_cs / elapsed).max(0.0) as u64;
 
-    let stutter_risk = if hard_faults_per_sec > 2000 {
-        StutterRiskLevel::Severe
-    } else if hard_faults_per_sec > 500 {
-        StutterRiskLevel::Elevated
-    } else if hard_faults_per_sec > 100 {
-        StutterRiskLevel::Moderate
-    } else {
-        StutterRiskLevel::Smooth
-    };
+    let stutter_risk = StutterRiskLevel::from_hard_faults(hard_faults_per_sec);
 
     let top_faulting_processes = get_top_faulting_processes(5);
 
@@ -217,8 +192,15 @@ pub fn sample_fault_telemetry(duration: Duration) -> Result<LiveFaultTelemetry, 
     })
 }
 
+struct CachedSample {
+    time: Instant,
+    raw: SystemPerformanceRaw,
+    last_rate: u64,
+    last_risk: StutterRiskLevel,
+}
+
 // Global cached state for zero-overhead background dashboard queries
-static LAST_SAMPLE: Mutex<Option<(Instant, SystemPerformanceRaw)>> = Mutex::new(None);
+static LAST_SAMPLE: Mutex<Option<CachedSample>> = Mutex::new(None);
 
 /// Query instantaneous fault rates using cached previous tick with zero sleeping delay
 pub fn get_instant_fault_telemetry() -> (u64, StutterRiskLevel) {
@@ -228,28 +210,28 @@ pub fn get_instant_fault_telemetry() -> (u64, StutterRiskLevel) {
         Err(_) => return (0, StutterRiskLevel::Smooth),
     };
 
-    let mut lock = LAST_SAMPLE.lock().unwrap();
-    if let Some((last_time, last_raw)) = *lock {
-        let elapsed = now.duration_since(last_time).as_secs_f64();
+    let mut lock = LAST_SAMPLE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(prev) = lock.as_mut() {
+        let elapsed = now.duration_since(prev.time).as_secs_f64();
         if elapsed >= 0.5 {
-            let delta_hf = current_raw.page_read_count.wrapping_sub(last_raw.page_read_count) as f64;
+            let delta_hf = current_raw.page_read_count.wrapping_sub(prev.raw.page_read_count) as f64;
             let hard_faults_per_sec = (delta_hf / elapsed).max(0.0) as u64;
-            let risk = if hard_faults_per_sec > 2000 {
-                StutterRiskLevel::Severe
-            } else if hard_faults_per_sec > 500 {
-                StutterRiskLevel::Elevated
-            } else if hard_faults_per_sec > 100 {
-                StutterRiskLevel::Moderate
-            } else {
-                StutterRiskLevel::Smooth
-            };
-            *lock = Some((now, current_raw));
+            let risk = StutterRiskLevel::from_hard_faults(hard_faults_per_sec);
+            prev.time = now;
+            prev.raw = current_raw;
+            prev.last_rate = hard_faults_per_sec;
+            prev.last_risk = risk;
             return (hard_faults_per_sec, risk);
         }
-    } else {
-        *lock = Some((now, current_raw));
+        return (prev.last_rate, prev.last_risk);
     }
 
+    *lock = Some(CachedSample {
+        time: now,
+        raw: current_raw,
+        last_rate: 0,
+        last_risk: StutterRiskLevel::Smooth,
+    });
     (0, StutterRiskLevel::Smooth)
 }
 

@@ -7,33 +7,37 @@ pub mod tab_triggers;
 use crate::config::AppConfig;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, LineTo, MoveToEx,
-    SelectObject, SetBkColor, SetBkMode, SetTextColor, HDC, PAINTSTRUCT, DT_CENTER, DT_NOPREFIX,
-    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, PS_SOLID, SRCCOPY, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, LineTo, MoveToEx, SelectObject,
+    SetBkColor, SetBkMode, SetTextColor, HDC, PAINTSTRUCT, DT_CENTER, DT_NOPREFIX, DT_RIGHT,
+    DT_SINGLELINE, DT_VCENTER, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 const WM_MOUSELEAVE: u32 = 0x02A3;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetDlgCtrlID,
-    GetDlgItem, GetMessageW, GetSystemMetrics, IsDialogMessageW, IsWindow, KillTimer, LoadCursorW,
-    LoadIconW, MessageBoxW, RegisterClassW, SendMessageW, SetTimer, ShowWindow, BS_OWNERDRAW,
-    IDC_ARROW, IDI_APPLICATION, IDYES, MB_ICONQUESTION, MB_YESNO, MSG, SM_CXSCREEN, SM_CYSCREEN,
-    SW_HIDE, SW_SHOW, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT,
-    WM_SETICON, WM_TIMER, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, GetClientRect,
+    GetDlgCtrlID, GetDlgItem, GetMessageW, GetSystemMetrics, IsDialogMessageW, IsWindow,
+    KillTimer, LoadCursorW, LoadIconW, MessageBoxW, RegisterClassW, SendMessageW, SetTimer,
+    ShowWindow, BS_OWNERDRAW, HICON, IDC_ARROW, IDI_APPLICATION, IDYES, MB_ICONQUESTION, MB_YESNO,
+    MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
+    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_MOUSEMOVE,
+    WM_PAINT, WM_SETFONT, WM_SETICON, WM_TIMER, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE,
 };
 
 use self::common::{
-    bg_brush, border_pen, card_brush, draw_action_btn, draw_rounded_card, draw_segmented_btn,
-    draw_toggle_row, draw_tray_preview_card, font_badge, font_bold, font_desc,
-    font_stats_big, font_subheader, font_title, font_ui, free_resources, get_live_cpu_usage,
-    init_resources, is_checked, set_checked, surface_brush, COLOR_ACCENT, COLOR_BORDER,
-    COLOR_CARD, COLOR_DANGER, COLOR_SUCCESS, COLOR_SURFACE, COLOR_SURFACE_HOVER,
-    COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY, COLOR_WARNING, ODS_SELECTED,
+    accent_brush, accent_pen, bg_brush, border_pen, card_brush, divider_pen, draw_action_btn,
+    draw_rounded_card, draw_segmented_btn, draw_toggle_row, draw_tray_preview_card, font_badge,
+    font_bold, font_desc, font_stats_big, font_subheader, font_title, font_ui, free_resources,
+    get_live_cpu_usage, init_resources, is_checked, set_checked, surface_brush,
+    surface_hover_brush, COLOR_DANGER, COLOR_SUCCESS, COLOR_SURFACE, COLOR_TEXT_MUTED,
+    COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY, COLOR_WARNING, ODS_SELECTED,
 };
+
+static mut D_BIG_ICON: HICON = std::ptr::null_mut();
+static mut D_SM_ICON: HICON = std::ptr::null_mut();
 
 #[repr(C)]
 #[allow(non_snake_case, dead_code)]
@@ -143,13 +147,13 @@ pub fn show_settings_dialog(_parent: HWND) {
             return;
         }
 
-        let big_icon = crate::ui::tray::load_embedded_icon(32);
-        let sm_icon = crate::ui::tray::load_embedded_icon(16);
-        if !big_icon.is_null() {
-            SendMessageW(hwnd, WM_SETICON, 1, big_icon as LPARAM);
+        D_BIG_ICON = crate::ui::tray::load_embedded_icon(32);
+        D_SM_ICON = crate::ui::tray::load_embedded_icon(16);
+        if !D_BIG_ICON.is_null() {
+            SendMessageW(hwnd, WM_SETICON, 1, D_BIG_ICON as LPARAM);
         }
-        if !sm_icon.is_null() {
-            SendMessageW(hwnd, WM_SETICON, 0, sm_icon as LPARAM);
+        if !D_SM_ICON.is_null() {
+            SendMessageW(hwnd, WM_SETICON, 0, D_SM_ICON as LPARAM);
         }
 
         init_resources();
@@ -271,44 +275,41 @@ unsafe fn paint_monitoring_section(hdc: HDC) {
     };
     draw_rounded_card(hdc, &card_rc, 10, card_brush(), border_pen());
 
-    // 4 Column dividers inside monitoring card
+    // 4 Column dividers inside monitoring card (reuse shared divider_pen)
     let col_w = (card_rc.right - card_rc.left) / 4;
 
-    let div_pen = CreatePen(PS_SOLID, 1, 0x002B211A);
-    let old_pen = SelectObject(hdc, div_pen);
+    let old_pen = SelectObject(hdc, divider_pen());
     for i in 1..4 {
         let div_x = card_rc.left + i * col_w;
         MoveToEx(hdc, div_x, card_rc.top + 8, std::ptr::null_mut());
         LineTo(hdc, div_x, card_rc.bottom - 8);
     }
     SelectObject(hdc, old_pen);
-    DeleteObject(div_pen);
 
-    // Query real system metrics
-    let ext_stats = crate::core::memory::get_extended_memory_stats();
-    let base_stats = crate::core::memory::get_memory_stats();
+    // Query real system metrics (avoid redundant get_memory_stats when extended succeeds)
     let cpu_percent = get_live_cpu_usage();
     let (hf, risk) = crate::core::telemetry::get_instant_fault_telemetry();
 
-    let (used_mb, total_mb, used_pct, free_mb, standby_mb) = if let Ok(s) = ext_stats {
-        (
-            s.used_phys_mb,
-            s.total_phys_mb,
-            s.used_percent,
-            s.free_phys_mb,
-            s.standby_total_mb,
-        )
-    } else if let Ok(s) = base_stats {
-        (
-            s.used_phys_mb,
-            s.total_phys_mb,
-            s.used_percent,
-            s.avail_phys_mb,
-            0,
-        )
-    } else {
-        (0, 0, 0, 0, 0)
-    };
+    let (used_mb, total_mb, used_pct, free_mb, standby_mb) =
+        if let Ok(s) = crate::core::memory::get_extended_memory_stats() {
+            (
+                s.used_phys_mb,
+                s.total_phys_mb,
+                s.used_percent,
+                s.free_phys_mb,
+                s.standby_total_mb,
+            )
+        } else if let Ok(s) = crate::core::memory::get_memory_stats() {
+            (
+                s.used_phys_mb,
+                s.total_phys_mb,
+                s.used_percent,
+                s.avail_phys_mb,
+                0,
+            )
+        } else {
+            (0, 0, 0, 0, 0)
+        };
 
     SetBkMode(hdc, TRANSPARENT as i32);
 
@@ -361,9 +362,7 @@ unsafe fn paint_monitoring_section(hdc: HDC) {
         right: bar_x + bar_w,
         bottom: bar_y + bar_h,
     };
-    let bg_br = CreateSolidBrush(COLOR_SURFACE);
-    FillRect(hdc, &bar_bg, bg_br);
-    DeleteObject(bg_br);
+    FillRect(hdc, &bar_bg, surface_brush());
 
     let fill_w = ((bar_w as u32 * used_pct.min(100)) / 100) as i32;
     let bar_fill = RECT {
@@ -372,16 +371,18 @@ unsafe fn paint_monitoring_section(hdc: HDC) {
         right: bar_x + fill_w,
         bottom: bar_y + bar_h,
     };
-    let bar_color = if used_pct > 85 {
-        COLOR_DANGER
-    } else if used_pct > 75 {
-        COLOR_WARNING
+    if used_pct <= 75 {
+        FillRect(hdc, &bar_fill, accent_brush());
     } else {
-        COLOR_ACCENT
-    };
-    let fill_br = CreateSolidBrush(bar_color);
-    FillRect(hdc, &bar_fill, fill_br);
-    DeleteObject(fill_br);
+        let bar_color = if used_pct > 85 {
+            COLOR_DANGER
+        } else {
+            COLOR_WARNING
+        };
+        let fill_br = CreateSolidBrush(bar_color);
+        FillRect(hdc, &bar_fill, fill_br);
+        DeleteObject(fill_br);
+    }
 
     // --- Col 1: AVAILABLE RAM ---
     let col1_x = card_rc.left + col_w + 14;
@@ -660,7 +661,7 @@ unsafe extern "system" fn dialog_wnd_proc(
             };
             DrawTextW(
                 mem_dc,
-                windows_sys::w!("v1.1.3"),
+                windows_sys::w!("v1.1.4"),
                 -1,
                 &mut ver_rc,
                 DT_RIGHT | DT_SINGLELINE | DT_VCENTER,
@@ -933,7 +934,7 @@ unsafe extern "system" fn dialog_wnd_proc(
             };
             DrawTextW(
                 mem_dc,
-                windows_sys::w!("MemClean v1.1.3 · Windows 11 Kernel Engine · High-Performance Mode"),
+                windows_sys::w!("MemClean v1.1.4 · Windows 11 Kernel Engine · High-Performance Mode"),
                 -1,
                 &mut foot_rc,
                 DT_SINGLELINE | DT_VCENTER,
@@ -984,23 +985,21 @@ unsafe extern "system" fn dialog_wnd_proc(
             let is_selected = (dis.itemState & ODS_SELECTED) != 0;
             let is_hover = dis.CtlID as i32 == HOVERED_BTN;
 
-            // Navigation Tabs (601..=604)
+            // Navigation Tabs (601..=604) - reuse pre-created brushes/pens
             if dis.CtlID >= 601 && dis.CtlID <= 604 {
                 let tab_idx = (dis.CtlID - 601) as usize;
                 let is_active = tab_idx == CURRENT_TAB;
-                let bg_color = if is_active {
-                    COLOR_SURFACE
+                let brush = if is_active {
+                    surface_brush()
                 } else if is_hover {
-                    COLOR_SURFACE_HOVER
+                    surface_hover_brush()
                 } else {
-                    COLOR_CARD
+                    card_brush()
                 };
-                let border_color = if is_active {
-                    COLOR_ACCENT
-                } else if is_hover {
-                    COLOR_BORDER
+                let pen = if is_active {
+                    accent_pen()
                 } else {
-                    COLOR_BORDER
+                    border_pen()
                 };
                 let text_color = if is_active {
                     COLOR_TEXT_PRIMARY
@@ -1008,11 +1007,7 @@ unsafe extern "system" fn dialog_wnd_proc(
                     COLOR_TEXT_SECONDARY
                 };
 
-                let brush = CreateSolidBrush(bg_color);
-                let pen = CreatePen(PS_SOLID, 1, border_color);
                 draw_rounded_card(dis.hDC, &dis.rcItem, 8, brush, pen);
-                DeleteObject(pen);
-                DeleteObject(brush);
 
                 // Active bottom pill indicator
                 if is_active {
@@ -1022,9 +1017,7 @@ unsafe extern "system" fn dialog_wnd_proc(
                         right: dis.rcItem.right - 24,
                         bottom: dis.rcItem.bottom,
                     };
-                    let ind_brush = CreateSolidBrush(COLOR_ACCENT);
-                    FillRect(dis.hDC, &ind_rc, ind_brush);
-                    DeleteObject(ind_brush);
+                    FillRect(dis.hDC, &ind_rc, accent_brush());
                 }
 
                 SetBkMode(dis.hDC, TRANSPARENT as i32);
@@ -1343,17 +1336,7 @@ unsafe extern "system" fn dialog_wnd_proc(
                 return 0;
             }
 
-            // Delegations to tabs
-            let mut cfg = AppConfig::load();
-            if tab_kernel::handle_command(hwnd, id as i32, &mut cfg) {
-                InvalidateRect(hwnd, std::ptr::null(), 1);
-                return 0;
-            }
-            if tab_shortcuts::handle_command(hwnd, id as i32, &mut cfg) {
-                return 0;
-            }
-
-            // Tray Style Radio Group (101, 102, 103)
+            // Tray Style Radio Group (101, 102, 103) - zero disk I/O
             if id >= 101 && id <= 103 {
                 for i in 101..=103 {
                     set_checked(hwnd, i, i == id as i32);
@@ -1383,7 +1366,7 @@ unsafe extern "system" fn dialog_wnd_proc(
                 return 0;
             }
 
-            // Toggle Switches
+            // Toggle Switches (handled before loading config from disk)
             let toggle_ids = [
                 203, 204, 214, 215, 216, 209, 220, 230, 243, 270, 275, 260, 401, 402,
             ];
@@ -1408,7 +1391,8 @@ unsafe extern "system" fn dialog_wnd_proc(
                 return 0;
             }
 
-            // Save Changes (ID 301)
+            // Save Changes (ID 301) or Tab-specific actions (only load config when needed)
+            let mut cfg = AppConfig::load();
             if id == 301 {
                 tab_system::save(hwnd, &mut cfg);
                 tab_triggers::save(hwnd, &mut cfg);
@@ -1419,11 +1403,26 @@ unsafe extern "system" fn dialog_wnd_proc(
                 DestroyWindow(hwnd);
                 return 0;
             }
+            if tab_kernel::handle_command(hwnd, id as i32, &mut cfg) {
+                InvalidateRect(hwnd, std::ptr::null(), 1);
+                return 0;
+            }
+            if tab_shortcuts::handle_command(hwnd, id as i32, &mut cfg) {
+                return 0;
+            }
 
             0
         }
         WM_DESTROY => {
             KillTimer(hwnd, MONITOR_TIMER_ID);
+            if !D_BIG_ICON.is_null() {
+                DestroyIcon(D_BIG_ICON);
+                D_BIG_ICON = std::ptr::null_mut();
+            }
+            if !D_SM_ICON.is_null() {
+                DestroyIcon(D_SM_ICON);
+                D_SM_ICON = std::ptr::null_mut();
+            }
             free_resources();
             0
         }

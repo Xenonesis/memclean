@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::process::Command;
+use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -44,8 +45,19 @@ pub struct HybridAffinityReport {
     pub e_cores_mask: usize,
 }
 
+static CPU_TOPOLOGY_CACHE: OnceLock<CpuTopology> = OnceLock::new();
+
+/// Returns a cached reference to hardware CPU core topology (immutable at runtime).
+pub(crate) fn cached_cpu_topology() -> &'static CpuTopology {
+    CPU_TOPOLOGY_CACHE.get_or_init(query_cpu_topology_uncached)
+}
+
 /// Query hardware CPU core topology and compute P-Core and E-Core affinity masks
 pub fn get_cpu_topology() -> CpuTopology {
+    cached_cpu_topology().clone()
+}
+
+fn query_cpu_topology_uncached() -> CpuTopology {
     let mut length: u32 = 0;
     unsafe {
         GetLogicalProcessorInformationEx(RELATION_PROCESSOR_CORE, std::ptr::null_mut(), &mut length);
@@ -171,7 +183,8 @@ fn fallback_topology() -> CpuTopology {
 /// Set process affinity mask for a given PID
 pub fn set_process_affinity(pid: u32, mask: usize) -> Result<(), String> {
     unsafe {
-        let h_proc = if pid == GetCurrentProcessId() {
+        let is_self = pid == GetCurrentProcessId();
+        let h_proc = if is_self {
             GetCurrentProcess()
         } else {
             let h = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION, 0, pid);
@@ -188,7 +201,7 @@ pub fn set_process_affinity(pid: u32, mask: usize) -> Result<(), String> {
 
         let res = SetProcessAffinityMask(h_proc, mask);
 
-        if pid != GetCurrentProcessId() && !h_proc.is_null() {
+        if !is_self {
             CloseHandle(h_proc);
         }
 
@@ -203,7 +216,8 @@ pub fn set_process_affinity(pid: u32, mask: usize) -> Result<(), String> {
 /// Get process and system affinity masks for a given PID
 pub fn get_process_affinity(pid: u32) -> Result<(usize, usize), String> {
     unsafe {
-        let h_proc = if pid == GetCurrentProcessId() {
+        let is_self = pid == GetCurrentProcessId();
+        let h_proc = if is_self {
             GetCurrentProcess()
         } else {
             let h = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
@@ -222,7 +236,7 @@ pub fn get_process_affinity(pid: u32) -> Result<(usize, usize), String> {
         let mut sys_mask: usize = 0;
         let res = GetProcessAffinityMask(h_proc, &mut proc_mask as *mut usize as _, &mut sys_mask as *mut usize as _);
 
-        if pid != GetCurrentProcessId() && !h_proc.is_null() {
+        if !is_self {
             CloseHandle(h_proc);
         }
 
@@ -237,7 +251,7 @@ pub fn get_process_affinity(pid: u32) -> Result<(usize, usize), String> {
 /// Lock foreground game to Performance Cores (P-Cores) and clamp background bloat to Efficiency Cores (E-Cores)
 pub fn optimize_hybrid_affinity(game_pid: u32, exclusions: &[String]) -> HybridAffinityReport {
     let mut report = HybridAffinityReport::default();
-    let topo = get_cpu_topology();
+    let topo = cached_cpu_topology();
 
     report.game_pid = game_pid;
     report.p_cores_mask = topo.p_cores_mask;
@@ -253,6 +267,7 @@ pub fn optimize_hybrid_affinity(game_pid: u32, exclusions: &[String]) -> HybridA
     // 2. If hybrid architecture exists, clamp non-critical background processes to E-Cores
     if topo.is_hybrid && topo.e_cores_mask != 0 {
         unsafe {
+            let own_pid = GetCurrentProcessId();
             let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if snapshot != INVALID_HANDLE_VALUE {
                 let mut entry: PROCESSENTRY32W = std::mem::zeroed();
@@ -261,16 +276,14 @@ pub fn optimize_hybrid_affinity(game_pid: u32, exclusions: &[String]) -> HybridA
                 if Process32FirstW(snapshot, &mut entry) != 0 {
                     loop {
                         let pid = entry.th32ProcessID;
-                        if pid > 4 && pid != game_pid && pid != GetCurrentProcessId() {
+                        if pid > 4 && pid != game_pid && pid != own_pid {
                             let len = entry
                                 .szExeFile
                                 .iter()
                                 .position(|&c| c == 0)
                                 .unwrap_or(entry.szExeFile.len());
-                            let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
 
-                            let is_excluded = exclusions.iter().any(|ex| ex.to_lowercase() == name);
-                            if !is_excluded {
+                            if !crate::core::utf16_matches_any_exclusion(&entry.szExeFile[..len], exclusions) {
                                 if set_process_affinity(pid, topo.e_cores_mask).is_ok() {
                                     report.background_processes_clamped += 1;
                                 }
@@ -293,7 +306,7 @@ pub fn optimize_hybrid_affinity(game_pid: u32, exclusions: &[String]) -> HybridA
 
 /// Restore all non-protected processes back to the default all-cores affinity mask
 pub fn restore_all_process_affinity(exclusions: &[String]) -> usize {
-    let topo = get_cpu_topology();
+    let topo = cached_cpu_topology();
     let mask = topo.all_cores_mask;
     let mut restored = 0;
 
@@ -312,10 +325,8 @@ pub fn restore_all_process_affinity(exclusions: &[String]) -> usize {
                             .iter()
                             .position(|&c| c == 0)
                             .unwrap_or(entry.szExeFile.len());
-                        let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
 
-                        let is_excluded = exclusions.iter().any(|ex| ex.to_lowercase() == name);
-                        if !is_excluded {
+                        if !crate::core::utf16_matches_any_exclusion(&entry.szExeFile[..len], exclusions) {
                             if set_process_affinity(pid, mask).is_ok() {
                                 restored += 1;
                             }

@@ -101,10 +101,7 @@ fn print_stats_json() {
         .unwrap_or_default()
         .as_secs();
 
-    let ext_stats = memory::get_extended_memory_stats();
-    let base_stats = memory::get_memory_stats();
-
-    let memory_stats = if let Ok(s) = ext_stats {
+    let memory_stats = if let Ok(s) = memory::get_extended_memory_stats() {
         JsonMemoryStats {
             total_mb: s.total_phys_mb,
             used_mb: s.used_phys_mb,
@@ -114,7 +111,7 @@ fn print_stats_json() {
             modified_mb: s.modified_mb,
             used_percent: s.used_percent,
         }
-    } else if let Ok(s) = base_stats {
+    } else if let Ok(s) = memory::get_memory_stats() {
         JsonMemoryStats {
             total_mb: s.total_phys_mb,
             used_mb: s.used_phys_mb,
@@ -269,12 +266,12 @@ fn register_autostart(enable: bool) {
 fn main() {
     let _ = privileges::enable_memory_privileges();
     let args: Vec<String> = env::args().collect();
-    let config = AppConfig::load();
 
     let is_minimized = args.iter().any(|a| a == "--minimized");
     let is_gui_mode = args.len() <= 1 || args.iter().skip(1).all(|a| a == "--minimized");
 
     if is_gui_mode {
+        let config = AppConfig::load();
         if !privileges::is_elevated() && config.general.auto_elevate {
             match privileges::relaunch_as_admin(&args[1..]) {
                 Ok(()) => return,
@@ -380,6 +377,7 @@ fn main() {
         }
 
         if args.iter().any(|a| a == "--working-sets") {
+            let config = AppConfig::load();
             let count = cleaner::trim_working_sets_only(&config);
             print_line(&format!("Trimmed working sets for {} processes.", count));
             return;
@@ -485,6 +483,7 @@ fn main() {
         }
 
         if args.iter().any(|a| a == "--vram-trim") {
+            let config = AppConfig::load();
             let report = cleaner::trim_vram_only(&config);
             print_line(&format!(
                 "GPU VRAM trim executed: {:.2} MB video memory decommitted across {} processes.",
@@ -662,6 +661,7 @@ fn main() {
         let is_clean = args.iter().any(|a| a == "--clean" || a == "-c");
         let is_aggressive = args.iter().any(|a| a == "--aggressive" || a == "-a");
         if is_clean || is_aggressive {
+            let config = AppConfig::load();
             let res = cleaner::perform_clean(&config, is_aggressive);
             let vram_msg = if res.vram_processes_trimmed > 0 {
                 format!(", VRAM: {:.1} MB trimmed ({} procs)", res.vram_mb_trimmed, res.vram_processes_trimmed)

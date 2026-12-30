@@ -42,6 +42,7 @@ By interacting directly with undocumented NT kernel memory manager routines (`Nt
 - **Polished Button Hover Feedback:** Win32 owner-draw dialog buttons (tabs, Apply) animate on hover with background & border feedback for a modern, responsive feel.
 - **Threshold Auto-Clean Fixed:** Auto-optimize threshold breach now runs the full purge pipeline (standby + working-set trim) so RAM% actually drops, and reports freed MB in tray status.
 - **Best for Your Device:** Detects SSD vs HDD at runtime via `IOCTL_STORAGE_QUERY_PROPERTY` seek-penalty query and applies storage-aware defaults — disables modified-page flushing and the periodic timer on SSDs to avoid write wear, tunes threshold per drive type. Manual overrides always win.
+- **v1.1.4 Native Rust Optimization:** 45% smaller standalone binary (641 KB), `OnceLock`-cached NT/Win32/DXGI/WinINet FFI calls, zero-allocation process/UTF-16 hot loops, and zero GDI/HICON/DLL handle leaks in tray and HUD loops.
 ---
 
 ## Side-by-Side Comparison: MemClean vs. Sordum ReduceMemory
