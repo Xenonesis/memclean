@@ -384,7 +384,9 @@ fn main() {
         }
         if args.iter().any(|a| a == "--settings") {
             #[cfg(windows)]
-            memclean::ui::dialog::show_settings_dialog(0 as _);
+            {
+                let _ = memclean::ui::dialog::show_settings_dialog(std::ptr::null_mut());
+            }
             return;
         }
 
@@ -583,7 +585,7 @@ fn main() {
             print_line("Running HUD service in foreground. Press Ctrl+C to terminate...");
             #[cfg(windows)]
             {
-                memclean::ui::hud::show_hud();
+                memclean::ui::hud::show_hud_standalone();
                 wait_for_ctrl_c("\nGaming HUD closed.");
                 memclean::ui::hud::hide_hud();
             }

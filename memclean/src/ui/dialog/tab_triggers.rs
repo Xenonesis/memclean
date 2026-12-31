@@ -4,10 +4,10 @@ use crate::config::{
 use windows_sys::Win32::Foundation::{HWND, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, GetDlgItem, GetWindowTextW, SendMessageW, SetWindowTextW, ES_CENTER,
-    ES_NUMBER, WM_SETFONT, WS_BORDER, WS_CHILD, WS_VISIBLE,
+    ES_NUMBER, WM_SETFONT, WS_BORDER, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
 };
 
-use super::common::{create_chk, font_desc, font_ui, is_checked, set_checked};
+use super::common::{create_chk, font_desc, font_ui, is_checked, s, set_checked};
 
 pub const CTRLS: &[i32] = &[
     205, 206, 207, 208, 209, 210, 211, 212, 213, 220, 221, 222, 223, 224, 225, 226, 230, 231,
@@ -19,42 +19,44 @@ pub const CTRLS: &[i32] = &[
 /// # Safety
 /// Caller must ensure `hwnd` is a valid dialog window handle on the UI thread.
 pub unsafe fn create(hwnd: HWND) {
-    // --- TAB 1: AUTO-TRIGGERS ---
-    // Left Column: RAM Threshold Controls
+    let f_ui = font_ui();
+    let f_desc = font_desc();
+
+    // --- LEFT COLUMN: RAM Threshold Controls ---
     let lbl_thresh = CreateWindowExW(
         0,
         windows_sys::w!("STATIC"),
         windows_sys::w!("Auto-optimize when RAM exceeds:"),
         WS_CHILD | WS_VISIBLE,
-        34,
-        224,
-        230,
-        22,
+        s(34),
+        s(214),
+        s(232),
+        s(22),
         hwnd,
         206 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !lbl_thresh.is_null() && !font_ui().is_null() {
-        SendMessageW(lbl_thresh, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !lbl_thresh.is_null() && !f_ui.is_null() {
+        SendMessageW(lbl_thresh, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let edit_thresh = CreateWindowExW(
         0,
         windows_sys::w!("EDIT"),
         windows_sys::w!("80"),
-        WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER as u32 | ES_CENTER as u32,
-        270,
-        220,
-        50,
-        26,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_NUMBER as u32 | ES_CENTER as u32,
+        s(272),
+        s(210),
+        s(52),
+        s(26),
         hwnd,
         205 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !edit_thresh.is_null() && !font_ui().is_null() {
-        SendMessageW(edit_thresh, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !edit_thresh.is_null() && !f_ui.is_null() {
+        SendMessageW(edit_thresh, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let lbl_pct = CreateWindowExW(
@@ -62,17 +64,17 @@ pub unsafe fn create(hwnd: HWND) {
         windows_sys::w!("STATIC"),
         windows_sys::w!("%"),
         WS_CHILD | WS_VISIBLE,
-        326,
-        224,
-        20,
-        22,
+        s(330),
+        s(214),
+        s(22),
+        s(22),
         hwnd,
         207 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !lbl_pct.is_null() && !font_ui().is_null() {
-        SendMessageW(lbl_pct, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !lbl_pct.is_null() && !f_ui.is_null() {
+        SendMessageW(lbl_pct, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let lbl_note = CreateWindowExW(
@@ -80,16 +82,15 @@ pub unsafe fn create(hwnd: HWND) {
         windows_sys::w!("STATIC"),
         windows_sys::w!("(Range: 50% - 95%, Default: 80%)"),
         WS_CHILD | WS_VISIBLE,
-        34,
-        254,
-        354,
-        18,
+        s(34),
+        s(244),
+        s(364),
+        s(20),
         hwnd,
         208 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    let f_desc = font_desc();
     if !lbl_note.is_null() && !f_desc.is_null() {
         SendMessageW(lbl_note, WM_SETFONT, f_desc as WPARAM, 1);
     }
@@ -99,8 +100,8 @@ pub unsafe fn create(hwnd: HWND) {
         hwnd,
         windows_sys::w!("Enable Periodic Auto-Clean Timer"),
         34,
-        330,
-        354,
+        316,
+        364,
         209,
     );
 
@@ -109,35 +110,35 @@ pub unsafe fn create(hwnd: HWND) {
         windows_sys::w!("STATIC"),
         windows_sys::w!("Clean Interval:"),
         WS_CHILD | WS_VISIBLE,
-        34,
-        384,
-        100,
-        22,
+        s(34),
+        s(374),
+        s(102),
+        s(22),
         hwnd,
         210 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !lbl_timer.is_null() && !font_ui().is_null() {
-        SendMessageW(lbl_timer, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !lbl_timer.is_null() && !f_ui.is_null() {
+        SendMessageW(lbl_timer, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let edit_timer = CreateWindowExW(
         0,
         windows_sys::w!("EDIT"),
         windows_sys::w!("300"),
-        WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER as u32 | ES_CENTER as u32,
-        138,
-        380,
-        60,
-        26,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_NUMBER as u32 | ES_CENTER as u32,
+        s(140),
+        s(370),
+        s(62),
+        s(26),
         hwnd,
         211 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !edit_timer.is_null() && !font_ui().is_null() {
-        SendMessageW(edit_timer, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !edit_timer.is_null() && !f_ui.is_null() {
+        SendMessageW(edit_timer, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let lbl_secs = CreateWindowExW(
@@ -145,17 +146,17 @@ pub unsafe fn create(hwnd: HWND) {
         windows_sys::w!("STATIC"),
         windows_sys::w!("seconds"),
         WS_CHILD | WS_VISIBLE,
-        206,
-        384,
-        60,
-        22,
+        s(210),
+        s(374),
+        s(70),
+        s(22),
         hwnd,
         212 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !lbl_secs.is_null() && !font_ui().is_null() {
-        SendMessageW(lbl_secs, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !lbl_secs.is_null() && !f_ui.is_null() {
+        SendMessageW(lbl_secs, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let lbl_note2 = CreateWindowExW(
@@ -163,10 +164,10 @@ pub unsafe fn create(hwnd: HWND) {
         windows_sys::w!("STATIC"),
         windows_sys::w!("(Range: 60s - 3600s, Default: 300s / 5m)"),
         WS_CHILD | WS_VISIBLE,
-        34,
-        414,
-        354,
-        18,
+        s(34),
+        s(404),
+        s(364),
+        s(20),
         hwnd,
         213 as _,
         std::ptr::null_mut(),
@@ -180,9 +181,9 @@ pub unsafe fn create(hwnd: HWND) {
     create_chk(
         hwnd,
         windows_sys::w!("Enable ISLC Standby Trigger (Gaming)"),
-        432,
-        220,
-        354,
+        442,
+        206,
+        364,
         220,
     );
 
@@ -191,35 +192,35 @@ pub unsafe fn create(hwnd: HWND) {
         windows_sys::w!("STATIC"),
         windows_sys::w!("Standby >="),
         WS_CHILD | WS_VISIBLE,
-        432,
-        274,
-        76,
-        22,
+        s(442),
+        s(264),
+        s(78),
+        s(22),
         hwnd,
         223 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !lbl_islc_s.is_null() && !font_ui().is_null() {
-        SendMessageW(lbl_islc_s, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !lbl_islc_s.is_null() && !f_ui.is_null() {
+        SendMessageW(lbl_islc_s, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let edit_islc_standby = CreateWindowExW(
         0,
         windows_sys::w!("EDIT"),
         windows_sys::w!("1024"),
-        WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER as u32 | ES_CENTER as u32,
-        512,
-        270,
-        60,
-        26,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_NUMBER as u32 | ES_CENTER as u32,
+        s(522),
+        s(260),
+        s(58),
+        s(26),
         hwnd,
         221 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !edit_islc_standby.is_null() && !font_ui().is_null() {
-        SendMessageW(edit_islc_standby, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !edit_islc_standby.is_null() && !f_ui.is_null() {
+        SendMessageW(edit_islc_standby, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let lbl_islc_s_mb = CreateWindowExW(
@@ -227,17 +228,17 @@ pub unsafe fn create(hwnd: HWND) {
         windows_sys::w!("STATIC"),
         windows_sys::w!("MB"),
         WS_CHILD | WS_VISIBLE,
-        578,
-        274,
-        26,
-        22,
+        s(586),
+        s(264),
+        s(26),
+        s(22),
         hwnd,
         224 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !lbl_islc_s_mb.is_null() && !font_ui().is_null() {
-        SendMessageW(lbl_islc_s_mb, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !lbl_islc_s_mb.is_null() && !f_ui.is_null() {
+        SendMessageW(lbl_islc_s_mb, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let lbl_islc_f = CreateWindowExW(
@@ -245,35 +246,35 @@ pub unsafe fn create(hwnd: HWND) {
         windows_sys::w!("STATIC"),
         windows_sys::w!("Free <="),
         WS_CHILD | WS_VISIBLE,
-        620,
-        274,
-        62,
-        22,
+        s(624),
+        s(264),
+        s(56),
+        s(22),
         hwnd,
         225 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !lbl_islc_f.is_null() && !font_ui().is_null() {
-        SendMessageW(lbl_islc_f, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !lbl_islc_f.is_null() && !f_ui.is_null() {
+        SendMessageW(lbl_islc_f, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let edit_islc_free = CreateWindowExW(
         0,
         windows_sys::w!("EDIT"),
         windows_sys::w!("1024"),
-        WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER as u32 | ES_CENTER as u32,
-        686,
-        270,
-        60,
-        26,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_NUMBER as u32 | ES_CENTER as u32,
+        s(684),
+        s(260),
+        s(58),
+        s(26),
         hwnd,
         222 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !edit_islc_free.is_null() && !font_ui().is_null() {
-        SendMessageW(edit_islc_free, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !edit_islc_free.is_null() && !f_ui.is_null() {
+        SendMessageW(edit_islc_free, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let lbl_islc_f_mb = CreateWindowExW(
@@ -281,26 +282,26 @@ pub unsafe fn create(hwnd: HWND) {
         windows_sys::w!("STATIC"),
         windows_sys::w!("MB"),
         WS_CHILD | WS_VISIBLE,
-        752,
-        274,
-        26,
-        22,
+        s(748),
+        s(264),
+        s(26),
+        s(22),
         hwnd,
         226 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !lbl_islc_f_mb.is_null() && !font_ui().is_null() {
-        SendMessageW(lbl_islc_f_mb, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !lbl_islc_f_mb.is_null() && !f_ui.is_null() {
+        SendMessageW(lbl_islc_f_mb, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     // Right Column: User Inactivity / AFK Idle Clean
     create_chk(
         hwnd,
         windows_sys::w!("Auto-Clean on User Inactivity / AFK"),
-        432,
-        360,
-        354,
+        442,
+        342,
+        364,
         230,
     );
 
@@ -309,35 +310,35 @@ pub unsafe fn create(hwnd: HWND) {
         windows_sys::w!("STATIC"),
         windows_sys::w!("Idle Timeout:"),
         WS_CHILD | WS_VISIBLE,
-        432,
-        414,
-        86,
-        22,
+        s(442),
+        s(400),
+        s(90),
+        s(22),
         hwnd,
         232 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !lbl_idle.is_null() && !font_ui().is_null() {
-        SendMessageW(lbl_idle, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !lbl_idle.is_null() && !f_ui.is_null() {
+        SendMessageW(lbl_idle, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let edit_idle = CreateWindowExW(
         0,
         windows_sys::w!("EDIT"),
         windows_sys::w!("300"),
-        WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER as u32 | ES_CENTER as u32,
-        522,
-        410,
-        60,
-        26,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_NUMBER as u32 | ES_CENTER as u32,
+        s(536),
+        s(396),
+        s(60),
+        s(26),
         hwnd,
         231 as _,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
     );
-    if !edit_idle.is_null() && !font_ui().is_null() {
-        SendMessageW(edit_idle, WM_SETFONT, font_ui() as WPARAM, 1);
+    if !edit_idle.is_null() && !f_ui.is_null() {
+        SendMessageW(edit_idle, WM_SETFONT, f_ui as WPARAM, 1);
     }
 
     let lbl_idle_sec = CreateWindowExW(
@@ -345,10 +346,10 @@ pub unsafe fn create(hwnd: HWND) {
         windows_sys::w!("STATIC"),
         windows_sys::w!("seconds (Default: 300s)"),
         WS_CHILD | WS_VISIBLE,
-        588,
-        414,
-        198,
-        22,
+        s(604),
+        s(400),
+        s(200),
+        s(22),
         hwnd,
         233 as _,
         std::ptr::null_mut(),

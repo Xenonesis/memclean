@@ -2,17 +2,17 @@ use crate::config::{AppConfig, TrayClickAction, TrayColorMode, TrayStyle};
 use crate::core::disk::{detect_system_drive_type, DriveType};
 use windows_sys::Win32::Foundation::{HWND, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, SendMessageW, BS_OWNERDRAW, WM_SETFONT, WS_CHILD, WS_VISIBLE,
+    CreateWindowExW, SendMessageW, BS_OWNERDRAW, WM_SETFONT, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
 };
 
-use super::common::{create_chk, create_radio, is_checked, set_checked};
+use super::common::{create_chk, create_radio, is_checked, s, set_checked};
 
 pub const CTRLS: &[i32] = &[
     101, 102, 103, 104, 105, 201, 202, 204, 215, 216, 203, 214, 250, 251,
 ];
 
-const BTN_BEST_DEVICE: i32 = 250;
-const LBL_DRIVE_TYPE: i32 = 251;
+pub const BTN_BEST_DEVICE: i32 = 250;
+pub const LBL_DRIVE_TYPE: i32 = 251;
 
 /// Creates all controls for Tab 0 (General & Tray).
 ///
@@ -20,17 +20,16 @@ const LBL_DRIVE_TYPE: i32 = 251;
 /// Caller must ensure `hwnd` is a valid dialog window handle on the UI thread.
 pub unsafe fn create(hwnd: HWND) {
     // --- TAB 0: TRAY & SYSTEM (LEFT COLUMN: Tray Styling & Previews) ---
-    // 3 Visual Preview Cards for Tray Icon Style
     let create_preview_card = |text: *const u16, x: i32, y: i32, w: i32, h: i32, id: i32| -> HWND {
         let btn = CreateWindowExW(
             0,
             windows_sys::w!("BUTTON"),
             text,
-            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
-            x,
-            y,
-            w,
-            h,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
+            s(x),
+            s(y),
+            s(w),
+            s(h),
             hwnd,
             id as _,
             std::ptr::null_mut(),
@@ -43,115 +42,67 @@ pub unsafe fn create(hwnd: HWND) {
         btn
     };
 
-    create_preview_card(
-        windows_sys::w!("Floating Transparent"),
-        34,
-        220,
-        110,
-        88,
-        101,
-    );
-    create_preview_card(
-        windows_sys::w!("Rounded Capsule"),
-        154,
-        220,
-        110,
-        88,
-        102,
-    );
-    create_preview_card(
-        windows_sys::w!("Monogram Logo"),
-        274,
-        220,
-        110,
-        88,
-        103,
-    );
+    // 3 preview cards: 34..150, 158..274, 282..398 (width 116px each, 8px gaps)
+    create_preview_card(windows_sys::w!("Floating Transparent"), 34, 206, 116, 92, 101);
+    create_preview_card(windows_sys::w!("Rounded Capsule"), 158, 206, 116, 92, 102);
+    create_preview_card(windows_sys::w!("Monogram Logo"), 282, 206, 116, 92, 103);
 
     // Color Palette Mode Segmented Control
-    create_radio(
-        hwnd,
-        windows_sys::w!("Dynamic Color"),
-        34,
-        348,
-        172,
-        104,
-    );
-    create_radio(
-        hwnd,
-        windows_sys::w!("Monochrome White"),
-        214,
-        348,
-        172,
-        105,
-    );
+    create_radio(hwnd, windows_sys::w!("Dynamic Color"), 34, 340, 178, 104);
+    create_radio(hwnd, windows_sys::w!("Monochrome White"), 220, 340, 178, 105);
 
     // Tray Click Action Segmented Control
-    create_radio(
-        hwnd,
-        windows_sys::w!("Open Dashboard"),
-        34,
-        422,
-        172,
-        201,
-    );
-    create_radio(
-        hwnd,
-        windows_sys::w!("Quick Optimize"),
-        214,
-        422,
-        172,
-        202,
-    );
+    create_radio(hwnd, windows_sys::w!("Open Dashboard"), 34, 418, 178, 201);
+    create_radio(hwnd, windows_sys::w!("Quick Optimize"), 220, 418, 178, 202);
 
-    // --- RIGHT COLUMN: System Startup & Behavior Toggles ---
+    // --- RIGHT COLUMN: System Startup & Behavior Toggles (x=442, w=364) ---
     create_chk(
         hwnd,
         windows_sys::w!("Launch MemClean on Windows Startup"),
-        432,
-        220,
-        354,
+        442,
+        206,
+        364,
         216,
     );
     create_chk(
         hwnd,
         windows_sys::w!("Start Minimized to System Tray"),
-        432,
-        270,
-        354,
+        442,
+        256,
+        364,
         203,
     );
     create_chk(
         hwnd,
         windows_sys::w!("Automatically Check for Updates"),
-        432,
-        320,
-        354,
+        442,
+        306,
+        364,
         214,
     );
     create_chk(
         hwnd,
         windows_sys::w!("Enable Global Hotkey (Ctrl + Alt + M)"),
-        432,
-        370,
-        354,
+        442,
+        356,
+        364,
         204,
     );
     create_chk(
         hwnd,
         windows_sys::w!("Enable Gaming HUD Overlay (Ctrl + Shift + O)"),
-        432,
-        420,
-        354,
+        442,
+        406,
+        364,
         215,
     );
 
     // Drive Optimization Status Label & Best-For-Device Button
     let dt = detect_system_drive_type();
     let dt_label = match dt {
-        DriveType::Ssd => windows_sys::w!("Detected Storage: Solid State Drive (SSD)  ·  Zero-Wear Policy"),
-        DriveType::Hdd => windows_sys::w!("Detected Storage: Hard Disk Drive (HDD)  ·  High-Cache Flush Policy"),
-        DriveType::Unknown => windows_sys::w!("Detected Storage: System Storage  ·  Balanced Safe Defaults"),
+        DriveType::Ssd => windows_sys::w!("Detected Storage: Solid State Drive (SSD) · Zero-Wear Policy"),
+        DriveType::Hdd => windows_sys::w!("Detected Storage: Hard Disk Drive (HDD) · High-Cache Flush Policy"),
+        DriveType::Unknown => windows_sys::w!("Detected Storage: System Storage · Balanced Safe Defaults"),
     };
 
     let lbl_drive = CreateWindowExW(
@@ -159,10 +110,10 @@ pub unsafe fn create(hwnd: HWND) {
         windows_sys::w!("STATIC"),
         dt_label,
         WS_CHILD | WS_VISIBLE,
-        432,
-        508,
-        354,
-        18,
+        s(442),
+        s(498),
+        s(364),
+        s(20),
         hwnd,
         LBL_DRIVE_TYPE as _,
         std::ptr::null_mut(),
@@ -177,11 +128,11 @@ pub unsafe fn create(hwnd: HWND) {
         0,
         windows_sys::w!("BUTTON"),
         windows_sys::w!("⚡ Apply Best Defaults for Your Device"),
-        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
-        432,
-        534,
-        354,
-        36,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
+        s(442),
+        s(526),
+        s(364),
+        s(36),
         hwnd,
         BTN_BEST_DEVICE as _,
         std::ptr::null_mut(),

@@ -2,38 +2,56 @@ pub mod dashboard;
 pub mod icon;
 
 pub use dashboard::calculate_memory_bar_segments;
-pub use icon::{create_percent_icon, create_percent_icon_with_config, format_tray_tooltip, load_embedded_icon};
+pub use icon::{
+    create_percent_icon, create_percent_icon_with_config, format_tray_tooltip, load_embedded_icon,
+};
 
 use crate::config::{AppConfig, TrayClickAction};
 use crate::core::memory;
 use crate::core::process::get_top_memory_processes;
 use crate::engine::cleaner;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use crate::ui::theme::{
+    apply_dark_titlebar, dpi_for_window, scale_px, system_dpi, COLOR_ACCENT, COLOR_ACCENT_DARK,
+    COLOR_ACCENT_HOVER, COLOR_BG, COLOR_BORDER, COLOR_BORDER_HOVER, COLOR_CARD, COLOR_DANGER,
+    COLOR_DIVIDER, COLOR_STANDBY, COLOR_SUCCESS, COLOR_SURFACE, COLOR_SURFACE_HOVER,
+    COLOR_SURFACE_PRESSED, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY,
+    COLOR_WARNING,
+};
+use std::sync::Mutex;
+use std::time::Instant;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, GetStockObject, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode,
-    SetTextColor, PAINTSTRUCT, DT_CENTER, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, NULL_PEN, PS_SOLID,
-    TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject,
+    InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, HBITMAP,
+    HBRUSH, HDC, HFONT, HGDIOBJ, HPEN, PAINTSTRUCT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, NULL_PEN, PS_SOLID, SRCCOPY, TRANSPARENT,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, NOTIFYICONDATAW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
-    NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    ShellExecuteW, Shell_NotifyIconW, NOTIFYICONDATAW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP,
+    NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
 };
-use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx,
-    FindWindowW, GetClientRect, GetCursorPos, GetDlgCtrlID, GetDlgItem, GetMessageW,
-    HICON, IsWindowVisible, LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow,
-    SystemParametersInfoW, TrackPopupMenu, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW,
-    DI_NORMAL, IDNO, IDYES, MB_ICONINFORMATION, MB_YESNOCANCEL, MSG, SC_MINIMIZE, SPI_GETWORKAREA,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_RIGHTALIGN, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_PAINT, WM_RBUTTONUP, WM_SETFONT,
+    AdjustWindowRectEx, ChildWindowFromPoint, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyWindow, DispatchMessageW, DrawIconEx, FindWindowW, GetClientRect, GetCursorPos,
+    GetDlgCtrlID, GetDlgItem, GetMessageW, GetWindowTextW, IsWindowVisible, LoadCursorW,
+    LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    TrackPopupMenu, BM_SETCHECK, BS_OWNERDRAW, DI_NORMAL, HICON, IDC_ARROW, IDNO, IDYES,
+    MB_ICONINFORMATION, MB_YESNOCANCEL, MSG, SC_MINIMIZE, SPI_GETWORKAREA, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_RIGHTALIGN, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND,
+    WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETFONT,
     WM_SETICON, WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT};
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const SS_RIGHT: u32 = 0x0002;
 
 #[repr(C)]
 #[allow(non_snake_case, dead_code)]
@@ -44,35 +62,62 @@ struct DRAWITEMSTRUCT {
     pub itemAction: u32,
     pub itemState: u32,
     pub hwndItem: HWND,
-    pub hDC: windows_sys::Win32::Graphics::Gdi::HDC,
+    pub hDC: HDC,
     pub rcItem: RECT,
     pub itemData: usize,
 }
-const ODS_SELECTED: u32 = 0x0001;
 
-static mut G_BG_BRUSH: windows_sys::Win32::Graphics::Gdi::HBRUSH = std::ptr::null_mut();
-static mut G_CARD_BRUSH: windows_sys::Win32::Graphics::Gdi::HBRUSH = std::ptr::null_mut();
-static mut G_BORDER_PEN: windows_sys::Win32::Graphics::Gdi::HPEN = std::ptr::null_mut();
-static mut G_TRACK_BRUSH: windows_sys::Win32::Graphics::Gdi::HBRUSH = std::ptr::null_mut();
-static mut G_BAR_USED_BRUSH: windows_sys::Win32::Graphics::Gdi::HBRUSH = std::ptr::null_mut();
-static mut G_BAR_STANDBY_BRUSH: windows_sys::Win32::Graphics::Gdi::HBRUSH = std::ptr::null_mut();
-static mut G_BAR_MODIFIED_BRUSH: windows_sys::Win32::Graphics::Gdi::HBRUSH = std::ptr::null_mut();
-static mut G_BTN_PRI_SEL_BRUSH: windows_sys::Win32::Graphics::Gdi::HBRUSH = std::ptr::null_mut();
-static mut G_BTN_SEC_SEL_BRUSH: windows_sys::Win32::Graphics::Gdi::HBRUSH = std::ptr::null_mut();
-static mut G_BTN_PRI_PEN: windows_sys::Win32::Graphics::Gdi::HPEN = std::ptr::null_mut();
-static mut G_BTN_PRI_SEL_PEN: windows_sys::Win32::Graphics::Gdi::HPEN = std::ptr::null_mut();
+const ODS_SELECTED: u32 = 0x0001;
+const BST_CHECKED: usize = 1;
+const BST_UNCHECKED: usize = 0;
+
+static mut G_DPI: i32 = 96;
+static mut G_HOVER_ID: i32 = 0;
+static mut G_POLICY_CHECKED: [bool; 7] = [false; 7];
+
+// Reusable offscreen back-buffer for flicker-free paints
+static mut G_MEM_DC: HDC = std::ptr::null_mut();
+static mut G_MEM_BMP: HBITMAP = std::ptr::null_mut();
+static mut G_OLD_BMP: HGDIOBJ = std::ptr::null_mut();
+static mut G_BUF_W: i32 = 0;
+static mut G_BUF_H: i32 = 0;
+
+// Pre-created GDI resources (Obsidian Dark Mode)
+static mut G_BG_BRUSH: HBRUSH = std::ptr::null_mut();
+static mut G_CARD_BRUSH: HBRUSH = std::ptr::null_mut();
+static mut G_SURFACE_BRUSH: HBRUSH = std::ptr::null_mut();
+static mut G_SURFACE_HOVER_BRUSH: HBRUSH = std::ptr::null_mut();
+static mut G_SURFACE_PRESSED_BRUSH: HBRUSH = std::ptr::null_mut();
+static mut G_ACCENT_BRUSH: HBRUSH = std::ptr::null_mut();
+static mut G_ACCENT_HOVER_BRUSH: HBRUSH = std::ptr::null_mut();
+static mut G_ACCENT_DARK_BRUSH: HBRUSH = std::ptr::null_mut();
+static mut G_BAR_STANDBY_BRUSH: HBRUSH = std::ptr::null_mut();
+static mut G_BAR_MODIFIED_BRUSH: HBRUSH = std::ptr::null_mut();
+static mut G_BAR_DANGER_BRUSH: HBRUSH = std::ptr::null_mut();
+static mut G_BORDER_PEN: HPEN = std::ptr::null_mut();
+static mut G_BORDER_HOVER_PEN: HPEN = std::ptr::null_mut();
+static mut G_DIVIDER_PEN: HPEN = std::ptr::null_mut();
+static mut G_ACCENT_PEN: HPEN = std::ptr::null_mut();
+static mut G_ACCENT_HOVER_PEN: HPEN = std::ptr::null_mut();
+static mut G_ACCENT_DARK_PEN: HPEN = std::ptr::null_mut();
+static mut G_CHECK_PEN: HPEN = std::ptr::null_mut();
+
 static mut G_LOGO_ICON_24: HICON = std::ptr::null_mut();
 static mut G_SMALL_ICON: HICON = std::ptr::null_mut();
 static mut G_BIG_ICON: HICON = std::ptr::null_mut();
-static mut G_FONT_UI: windows_sys::Win32::Graphics::Gdi::HFONT = std::ptr::null_mut();
-static mut G_FONT_BOLD: windows_sys::Win32::Graphics::Gdi::HFONT = std::ptr::null_mut();
-static mut G_FONT_SUBHEADER: windows_sys::Win32::Graphics::Gdi::HFONT = std::ptr::null_mut();
-static mut G_FONT_STATS: windows_sys::Win32::Graphics::Gdi::HFONT = std::ptr::null_mut();
+static mut G_FONT_UI: HFONT = std::ptr::null_mut();
+static mut G_FONT_BOLD: HFONT = std::ptr::null_mut();
+static mut G_FONT_SUBHEADER: HFONT = std::ptr::null_mut();
+static mut G_FONT_DESC: HFONT = std::ptr::null_mut();
+static mut G_FONT_BADGE: HFONT = std::ptr::null_mut();
+static mut G_FONT_STATS: HFONT = std::ptr::null_mut();
+
 static mut G_USED_PERCENT: u32 = 0;
 static mut G_LAST_TRAY_PERCENT: Option<u32> = None;
 static mut G_LAST_TRAY_STANDBY_MB: Option<u64> = None;
 static mut G_LAST_TRAY_RES_TENTHS: Option<u32> = None;
 static mut WM_TASKBAR_CREATED: u32 = 0;
+
 const TRAY_ICON_UID: u32 = 1;
 const WM_TRAYICON: u32 = WM_USER + 1;
 const WM_UPDATE_CHECK_RESULT: u32 = WM_USER + 2;
@@ -82,34 +127,69 @@ const HOTKEY_HUD_ID: i32 = 2002;
 const PROCESS_TIMER_ID: usize = 1002;
 const TIMER_ID: usize = 1001;
 
+#[inline]
+unsafe fn s(px: i32) -> i32 {
+    scale_px(px, G_DPI)
+}
 
-const BST_CHECKED: usize = 1;
-const BST_UNCHECKED: usize = 0;
+unsafe fn ensure_backbuffer(hdc: HDC, w: i32, h: i32) -> HDC {
+    if !G_MEM_DC.is_null() && G_BUF_W == w && G_BUF_H == h {
+        return G_MEM_DC;
+    }
+    release_backbuffer();
+    G_MEM_DC = CreateCompatibleDC(hdc);
+    G_MEM_BMP = CreateCompatibleBitmap(hdc, w, h);
+    G_OLD_BMP = SelectObject(G_MEM_DC, G_MEM_BMP);
+    G_BUF_W = w;
+    G_BUF_H = h;
+    G_MEM_DC
+}
+
+unsafe fn release_backbuffer() {
+    if !G_MEM_DC.is_null() {
+        if !G_OLD_BMP.is_null() {
+            SelectObject(G_MEM_DC, G_OLD_BMP);
+            G_OLD_BMP = std::ptr::null_mut();
+        }
+        if !G_MEM_BMP.is_null() {
+            DeleteObject(G_MEM_BMP);
+            G_MEM_BMP = std::ptr::null_mut();
+        }
+        DeleteDC(G_MEM_DC);
+        G_MEM_DC = std::ptr::null_mut();
+    }
+    G_BUF_W = 0;
+    G_BUF_H = 0;
+}
+
 unsafe fn set_text(hwnd: HWND, id: i32, text: &str) {
     let ctrl = GetDlgItem(hwnd, id);
     if !ctrl.is_null() {
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         SetWindowTextW(ctrl, wide.as_ptr());
+        InvalidateRect(ctrl, std::ptr::null(), 1);
     }
 }
 
 unsafe fn set_checked(hwnd: HWND, id: i32, checked: bool) {
+    if (301..=307).contains(&id) {
+        G_POLICY_CHECKED[(id - 301) as usize] = checked;
+    }
     let ctrl = GetDlgItem(hwnd, id);
     if !ctrl.is_null() {
         let state = if checked { BST_CHECKED } else { BST_UNCHECKED };
         SendMessageW(ctrl, BM_SETCHECK, state as WPARAM, 0);
+        InvalidateRect(ctrl, std::ptr::null(), 1);
     }
 }
 
-unsafe fn is_checked(hwnd: HWND, id: i32) -> bool {
-    let ctrl = GetDlgItem(hwnd, id);
-    if !ctrl.is_null() {
-        SendMessageW(ctrl, BM_GETCHECK, 0, 0) == BST_CHECKED as LRESULT
+unsafe fn is_checked(_hwnd: HWND, id: i32) -> bool {
+    if (301..=307).contains(&id) {
+        G_POLICY_CHECKED[(id - 301) as usize]
     } else {
         false
     }
 }
-
 
 unsafe fn apply_stats_to_dashboard(
     hwnd: HWND,
@@ -124,7 +204,12 @@ unsafe fn apply_stats_to_dashboard(
         if IsWindowVisible(hwnd) == 0 {
             return;
         }
-        let used_str = format!("RAM Used: {} MB ({}%)", stats.used_phys_mb, stats.used_percent);
+        let used_gb = stats.used_phys_mb as f64 / 1024.0;
+        let total_gb = stats.total_phys_mb as f64 / 1024.0;
+        let used_str = format!(
+            "RAM Used: {:.1} / {:.1} GB ({}%)",
+            used_gb, total_gb, stats.used_percent
+        );
         let (hf, risk) = crate::core::telemetry::get_instant_fault_telemetry();
         let risk_tag = match risk {
             crate::core::telemetry::StutterRiskLevel::Smooth => "Smooth",
@@ -133,7 +218,7 @@ unsafe fn apply_stats_to_dashboard(
             crate::core::telemetry::StutterRiskLevel::Severe => "Thrashing",
         };
         let legend_str = format!(
-            "Standby: {} MB | Free: {} MB | Faults: {}/s ({})",
+            "Standby: {} MB · Free: {} MB · Faults: {}/s ({})",
             stats.standby_total_mb, stats.free_phys_mb, hf, risk_tag
         );
         set_text(hwnd, 101, &used_str);
@@ -144,8 +229,13 @@ unsafe fn apply_stats_to_dashboard(
         if IsWindowVisible(hwnd) == 0 {
             return;
         }
-        let used_str = format!("RAM Used: {} MB ({}%)", stats.used_phys_mb, stats.used_percent);
-        let avail_str = format!("Free / Available: {} MB", stats.avail_phys_mb);
+        let used_gb = stats.used_phys_mb as f64 / 1024.0;
+        let total_gb = stats.total_phys_mb as f64 / 1024.0;
+        let used_str = format!(
+            "RAM Used: {:.1} / {:.1} GB ({}%)",
+            used_gb, total_gb, stats.used_percent
+        );
+        let avail_str = format!("Available Physical Memory: {} MB", stats.avail_phys_mb);
         set_text(hwnd, 101, &used_str);
         set_text(hwnd, 102, &avail_str);
         InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -164,16 +254,19 @@ unsafe fn update_top_processes(hwnd: HWND) {
     let top = get_top_memory_processes(5);
 
     for index in 0..5 {
-        let label_id = 105 + index as i32;
+        let name_id = 105 + index as i32;
+        let mem_id = 115 + index as i32;
         let trim_btn_id = 601 + index as i32;
         let eco_btn_id = 701 + index as i32;
         if let Some(process) = top.get(index) {
-            let name = process.name.chars().take(22).collect::<String>();
-            set_text(hwnd, label_id, &format!("{}  {} MB", name, process.working_set_mb));
+            let name = process.name.chars().take(24).collect::<String>();
+            set_text(hwnd, name_id, &name);
+            set_text(hwnd, mem_id, &format!("{} MB", process.working_set_mb));
             ShowWindow(GetDlgItem(hwnd, trim_btn_id), SW_SHOW);
             ShowWindow(GetDlgItem(hwnd, eco_btn_id), SW_SHOW);
         } else {
-            set_text(hwnd, label_id, "");
+            set_text(hwnd, name_id, "");
+            set_text(hwnd, mem_id, "");
             ShowWindow(GetDlgItem(hwnd, trim_btn_id), SW_HIDE);
             ShowWindow(GetDlgItem(hwnd, eco_btn_id), SW_HIDE);
         }
@@ -183,23 +276,23 @@ unsafe fn update_top_processes(hwnd: HWND) {
         *cached = top;
     }
 }
+
 unsafe fn sync_global_hotkey(hwnd: HWND, enabled: bool) -> bool {
     UnregisterHotKey(hwnd, HOTKEY_ID);
-    let ok1 = !enabled || RegisterHotKey(hwnd, HOTKEY_ID, MOD_ALT | MOD_CONTROL | MOD_NOREPEAT, 0x4D) != 0;
+    let ok1 =
+        !enabled || RegisterHotKey(hwnd, HOTKEY_ID, MOD_ALT | MOD_CONTROL | MOD_NOREPEAT, 0x4D) != 0;
     UnregisterHotKey(hwnd, HOTKEY_HUD_ID);
     let ok2 = RegisterHotKey(hwnd, HOTKEY_HUD_ID, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x4F) != 0;
     ok1 && ok2
 }
-
-use std::sync::Mutex;
-use std::time::Instant;
 
 static CACHED_CONFIG: Mutex<Option<AppConfig>> = Mutex::new(None);
 static LAST_AUTO_CLEAN: Mutex<Option<Instant>> = Mutex::new(None);
 static LAST_PERIODIC_CLEAN: Mutex<Option<Instant>> = Mutex::new(None);
 static TOP_PROCESSES: Mutex<Vec<crate::core::process::ProcessMemUsage>> = Mutex::new(Vec::new());
 static G_EXT_STATS: Mutex<Option<crate::core::memory::ExtendedMemoryStats>> = Mutex::new(None);
-static G_TIMER_GUARD: Mutex<Option<crate::core::timer_res::TimerResolutionGuard>> = Mutex::new(None);
+static G_TIMER_GUARD: Mutex<Option<crate::core::timer_res::TimerResolutionGuard>> =
+    Mutex::new(None);
 static G_IDLE_CLEANED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static G_PENDING_UPDATE: Mutex<Option<crate::core::updater::ReleaseInfo>> = Mutex::new(None);
 static LAST_UPDATE_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
@@ -267,7 +360,11 @@ unsafe fn prompt_pending_update(hwnd: HWND) {
 
         if res == IDYES {
             if let Some(download_url) = release.setup_download_url {
-                show_tray_notification(hwnd, "MemClean Update", "Downloading update installer in background...");
+                show_tray_notification(
+                    hwnd,
+                    "MemClean Update",
+                    "Downloading update installer in background...",
+                );
                 set_text(hwnd, 103, "Status: Downloading update installer...");
                 let hwnd_val = hwnd as usize;
                 let html_url = release.html_url.clone();
@@ -291,7 +388,8 @@ unsafe fn prompt_pending_update(hwnd: HWND) {
                             PostMessageW(hwnd_val as _, WM_CLOSE, 0, 0);
                         }
                         Err(_) => {
-                            let url_w: Vec<u16> = html_url.encode_utf16().chain(std::iter::once(0)).collect();
+                            let url_w: Vec<u16> =
+                                html_url.encode_utf16().chain(std::iter::once(0)).collect();
                             ShellExecuteW(
                                 0 as _,
                                 windows_sys::w!("open"),
@@ -304,7 +402,11 @@ unsafe fn prompt_pending_update(hwnd: HWND) {
                     }
                 });
             } else {
-                let url_w: Vec<u16> = release.html_url.encode_utf16().chain(std::iter::once(0)).collect();
+                let url_w: Vec<u16> = release
+                    .html_url
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
                 ShellExecuteW(
                     0 as _,
                     windows_sys::w!("open"),
@@ -315,7 +417,11 @@ unsafe fn prompt_pending_update(hwnd: HWND) {
                 );
             }
         } else if res == IDNO {
-            let url_w: Vec<u16> = release.html_url.encode_utf16().chain(std::iter::once(0)).collect();
+            let url_w: Vec<u16> = release
+                .html_url
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
             ShellExecuteW(
                 0 as _,
                 windows_sys::w!("open"),
@@ -327,6 +433,7 @@ unsafe fn prompt_pending_update(hwnd: HWND) {
         }
     }
 }
+
 fn with_config<R, F: FnOnce(&AppConfig) -> R>(f: F) -> R {
     let mut lock = CACHED_CONFIG.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = lock.get_or_insert_with(AppConfig::load);
@@ -353,12 +460,13 @@ unsafe fn load_config_to_controls(hwnd: HWND) {
     set_checked(hwnd, 305, config.policy.trim_working_sets);
     set_checked(hwnd, 306, config.policy.game_guard_enabled);
     set_checked(hwnd, 307, config.triggers.auto_threshold_enabled);
-    let thresh_label = format!("Auto-optimize when RAM exceeds {}%\0", config.triggers.threshold_percent);
-    let thresh_wide: Vec<u16> = thresh_label.encode_utf16().collect();
-    let ctrl307 = GetDlgItem(hwnd, 307);
-    SetWindowTextW(ctrl307, thresh_wide.as_ptr());
-    windows_sys::Win32::Graphics::Gdi::InvalidateRect(ctrl307, std::ptr::null(), 1);
+    let thresh_label = format!(
+        "Auto-optimize when RAM exceeds {}%",
+        config.triggers.threshold_percent
+    );
+    set_text(hwnd, 307, &thresh_label);
 }
+
 unsafe fn save_config_from_controls(hwnd: HWND) {
     let purge_standby = is_checked(hwnd, 301);
     let purge_low_standby = is_checked(hwnd, 302);
@@ -378,7 +486,6 @@ unsafe fn save_config_from_controls(hwnd: HWND) {
         cfg.triggers.auto_threshold_enabled = auto_thresh;
         cfg.policy.preset = crate::config::Preset::Custom;
     });
-    set_text(hwnd, 103, "Status: Settings saved successfully.");
 }
 
 unsafe fn show_tray_notification(hwnd: HWND, title: &str, message: &str) {
@@ -400,7 +507,6 @@ unsafe fn show_tray_notification(hwnd: HWND, title: &str, message: &str) {
 }
 
 /// Updates the dynamic system tray icon and tooltip using already-queried memory stats.
-/// Skips `Shell_NotifyIconW` IPC entirely when neither the icon percentage nor tooltip changed.
 unsafe fn update_tray_icon_with_stats(
     hwnd: HWND,
     cur_percent: u32,
@@ -439,7 +545,6 @@ unsafe fn update_tray_icon_with_stats(
     }
 
     if Shell_NotifyIconW(NIM_MODIFY, &nid) == 0 {
-        // If modify failed (e.g. explorer restarted or icon missing), fallback to NIM_ADD
         if new_icon.is_null() {
             new_icon = with_config(|cfg| create_percent_icon_with_config(cur_percent, &cfg.tray));
         }
@@ -457,8 +562,6 @@ unsafe fn update_tray_icon_with_stats(
     }
 }
 
-/// Updates the dynamic system tray icon and tooltip with current RAM stats.
-/// If `force_refresh` is true or the memory percentage has changed, a new tray icon badge is rendered.
 unsafe fn update_tray_icon(hwnd: HWND, force_refresh: bool) {
     let stats = match memory::get_memory_stats() {
         Ok(s) => s,
@@ -481,48 +584,67 @@ pub fn run_application(start_minimized: bool) {
         let class_name = windows_sys::w!("MemCleanMainClass");
         let window_title = windows_sys::w!("MemClean - Memory Optimizer");
 
-        // Check if another instance is already running
         let existing = FindWindowW(class_name, window_title);
         if !existing.is_null() {
             ShowWindow(existing, SW_RESTORE);
             SetForegroundWindow(existing);
             return;
         }
+
         let hinstance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
         let mut app_icon = LoadIconW(hinstance, 1 as _);
         if app_icon.is_null() {
             app_icon = load_embedded_icon(32);
         }
 
-        G_BG_BRUSH = CreateSolidBrush(0x00FAFBFB); // Warm Bone #FBFBFA
-        G_CARD_BRUSH = CreateSolidBrush(0x00FFFFFF); // Pure White #FFFFFF
-        G_BORDER_PEN = CreatePen(PS_SOLID as i32, 1, 0x00EAEAEA); // Hairline #EAEAEA
-        G_TRACK_BRUSH = CreateSolidBrush(0x00EEF0F0); // Subtle Gray #F0F0EE
-        G_BAR_USED_BRUSH = CreateSolidBrush(0x00111111); // Off-Black #111111
-        G_BAR_STANDBY_BRUSH = CreateSolidBrush(0x00B59A7A); // Slate Blue
-        G_BAR_MODIFIED_BRUSH = CreateSolidBrush(0x000677D9); // Amber
-        G_BTN_PRI_SEL_BRUSH = CreateSolidBrush(0x002E2E2E);
-        G_BTN_SEC_SEL_BRUSH = CreateSolidBrush(0x00EFEFEF);
-        G_BTN_PRI_PEN = CreatePen(PS_SOLID as i32, 1, 0x00111111);
-        G_BTN_PRI_SEL_PEN = CreatePen(PS_SOLID as i32, 1, 0x002E2E2E);
-        G_LOGO_ICON_24 = load_embedded_icon(24);
+        G_DPI = system_dpi();
+        G_HOVER_ID = 0;
 
-        G_FONT_UI = CreateFontW(
-            -13, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
-            windows_sys::w!("Segoe UI"),
-        );
-        G_FONT_BOLD = CreateFontW(
-            -13, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
-            windows_sys::w!("Segoe UI"),
-        );
-        G_FONT_SUBHEADER = CreateFontW(
-            -11, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
-            windows_sys::w!("Segoe UI"),
-        );
-        G_FONT_STATS = CreateFontW(
-            -15, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
-            windows_sys::w!("Segoe UI"),
-        );
+        G_BG_BRUSH = CreateSolidBrush(COLOR_BG);
+        G_CARD_BRUSH = CreateSolidBrush(COLOR_CARD);
+        G_SURFACE_BRUSH = CreateSolidBrush(COLOR_SURFACE);
+        G_SURFACE_HOVER_BRUSH = CreateSolidBrush(COLOR_SURFACE_HOVER);
+        G_SURFACE_PRESSED_BRUSH = CreateSolidBrush(COLOR_SURFACE_PRESSED);
+        G_ACCENT_BRUSH = CreateSolidBrush(COLOR_ACCENT);
+        G_ACCENT_HOVER_BRUSH = CreateSolidBrush(COLOR_ACCENT_HOVER);
+        G_ACCENT_DARK_BRUSH = CreateSolidBrush(COLOR_ACCENT_DARK);
+        G_BAR_STANDBY_BRUSH = CreateSolidBrush(COLOR_STANDBY);
+        G_BAR_MODIFIED_BRUSH = CreateSolidBrush(COLOR_WARNING);
+        G_BAR_DANGER_BRUSH = CreateSolidBrush(COLOR_DANGER);
+        G_BORDER_PEN = CreatePen(PS_SOLID as i32, 1, COLOR_BORDER);
+        G_BORDER_HOVER_PEN = CreatePen(PS_SOLID as i32, 1, COLOR_BORDER_HOVER);
+        G_DIVIDER_PEN = CreatePen(PS_SOLID as i32, 1, COLOR_DIVIDER);
+        G_ACCENT_PEN = CreatePen(PS_SOLID as i32, 1, COLOR_ACCENT);
+        G_ACCENT_HOVER_PEN = CreatePen(PS_SOLID as i32, 1, COLOR_ACCENT_HOVER);
+        G_ACCENT_DARK_PEN = CreatePen(PS_SOLID as i32, 1, COLOR_ACCENT_DARK);
+        G_CHECK_PEN = CreatePen(PS_SOLID as i32, scale_px(2, G_DPI).max(1), 0x00FFFFFF);
+        G_LOGO_ICON_24 = load_embedded_icon(32);
+
+        let mk_font = |pt: i32, weight: i32| -> HFONT {
+            CreateFontW(
+                scale_px(-pt, G_DPI),
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                windows_sys::w!("Segoe UI"),
+            )
+        };
+        G_FONT_UI = mk_font(13, 400);
+        G_FONT_BOLD = mk_font(13, 600);
+        G_FONT_SUBHEADER = mk_font(11, 700);
+        G_FONT_DESC = mk_font(11, 400);
+        G_FONT_BADGE = mk_font(10, 700);
+        G_FONT_STATS = mk_font(16, 700);
+
         let wc = WNDCLASSW {
             style: 0,
             lpfnWndProc: Some(main_wnd_proc),
@@ -530,41 +652,54 @@ pub fn run_application(start_minimized: bool) {
             cbWndExtra: 0,
             hInstance: hinstance,
             hIcon: app_icon,
-            hCursor: std::ptr::null_mut(),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
             hbrBackground: G_BG_BRUSH,
             lpszMenuName: std::ptr::null(),
             lpszClassName: class_name,
         };
         RegisterClassW(&wc);
 
-        let width = 400;
-        let height = 560;
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let client_w = s(440);
+        let client_h = s(636);
+        let mut adj = RECT {
+            left: 0,
+            top: 0,
+            right: client_w,
+            bottom: client_h,
+        };
+        AdjustWindowRectEx(&mut adj, style, 0, 0);
+        let width = adj.right - adj.left;
+        let height = adj.bottom - adj.top;
 
         let mut work_area: RECT = std::mem::zeroed();
-        SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            &mut work_area as *mut _ as _,
-            0,
-        );
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work_area as *mut _ as _, 0);
         let work_w = work_area.right - work_area.left;
-        let x = work_area.left + (work_w - width) / 2;
-        let y = work_area.top + 40;
+        let work_h = work_area.bottom - work_area.top;
+        let x = work_area.left + ((work_w - width) / 2).max(0);
+        let y = work_area.top + ((work_h - height) / 2).max(0);
+
         let hwnd = CreateWindowExW(
             0,
             class_name,
             window_title,
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            x, y, width, height,
+            style,
+            x,
+            y,
+            width,
+            height,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            hinstance,
             std::ptr::null_mut(),
         );
 
         if hwnd.is_null() {
             return;
         }
+
+        G_DPI = dpi_for_window(hwnd);
+        apply_dark_titlebar(hwnd);
 
         G_SMALL_ICON = load_embedded_icon(16);
         G_BIG_ICON = load_embedded_icon(32);
@@ -579,11 +714,29 @@ pub fn run_application(start_minimized: bool) {
             SendMessageW(hwnd, WM_SETICON, 1 as _, app_icon as _);
         }
 
-        let create_ctrl = |class: *const u16, text: *const u16, style: u32, cx: i32, cy: i32, cw: i32, ch: i32, id: i32, font: windows_sys::Win32::Graphics::Gdi::HFONT| -> HWND {
+        let create_ctrl = |class: *const u16,
+                           text: *const u16,
+                           ctrl_style: u32,
+                           cx: i32,
+                           cy: i32,
+                           cw: i32,
+                           ch: i32,
+                           id: i32,
+                           font: HFONT|
+         -> HWND {
             let ctrl = CreateWindowExW(
-                0, class, text,
-                WS_CHILD | WS_VISIBLE | style,
-                cx, cy, cw, ch, hwnd, id as _, std::ptr::null_mut(), std::ptr::null_mut()
+                0,
+                class,
+                text,
+                WS_CHILD | WS_VISIBLE | ctrl_style,
+                s(cx),
+                s(cy),
+                s(cw),
+                s(ch),
+                hwnd,
+                id as _,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
             );
             if !ctrl.is_null() && !font.is_null() {
                 SendMessageW(ctrl, WM_SETFONT, font as WPARAM, 1);
@@ -591,58 +744,195 @@ pub fn run_application(start_minimized: bool) {
             ctrl
         };
 
-        // Card 1: Telemetry stats labels
-        create_ctrl(windows_sys::w!("STATIC"), windows_sys::w!("RAM Used: Calculating..."), 0, 22, 48, 340, 20, 101, G_FONT_STATS);
-        create_ctrl(windows_sys::w!("STATIC"), windows_sys::w!("Free / Available: Calculating..."), 0, 22, 68, 340, 18, 102, G_FONT_UI);
-        create_ctrl(windows_sys::w!("STATIC"), windows_sys::w!("Status: Ready"), 0, 22, 88, 340, 18, 103, G_FONT_UI);
+        // Card 1: Telemetry stats labels (inside y=12..152)
+        create_ctrl(
+            windows_sys::w!("STATIC"),
+            windows_sys::w!("RAM Used: Calculating..."),
+            0,
+            26,
+            46,
+            388,
+            22,
+            101,
+            G_FONT_STATS,
+        );
+        create_ctrl(
+            windows_sys::w!("STATIC"),
+            windows_sys::w!("Standby: — · Free: —"),
+            0,
+            26,
+            106,
+            388,
+            18,
+            102,
+            G_FONT_DESC,
+        );
+        create_ctrl(
+            windows_sys::w!("STATIC"),
+            windows_sys::w!("Status: Ready"),
+            0,
+            26,
+            126,
+            388,
+            18,
+            103,
+            G_FONT_DESC,
+        );
 
-        // Action buttons (Flat Minimalist Owner-Drawn Ribbon)
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Optimize All"), BS_OWNERDRAW as u32, 12, 134, 136, 32, 201, G_FONT_BOLD);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Purge Standby"), BS_OWNERDRAW as u32, 154, 134, 110, 32, 202, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Combine Pages"), BS_OWNERDRAW as u32, 270, 134, 102, 32, 203, G_FONT_UI);
+        // Action Ribbon (y=162..196, x=14..426)
+        create_ctrl(
+            windows_sys::w!("BUTTON"),
+            windows_sys::w!("Optimize All"),
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+            14,
+            162,
+            154,
+            34,
+            201,
+            G_FONT_BOLD,
+        );
+        create_ctrl(
+            windows_sys::w!("BUTTON"),
+            windows_sys::w!("Purge Standby"),
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+            176,
+            162,
+            121,
+            34,
+            202,
+            G_FONT_UI,
+        );
+        create_ctrl(
+            windows_sys::w!("BUTTON"),
+            windows_sys::w!("Combine Pages"),
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+            305,
+            162,
+            121,
+            34,
+            203,
+            G_FONT_UI,
+        );
 
-        // Top 5 RAM Consumers card rows with per-process Trim and Eco actions
-        create_ctrl(windows_sys::w!("STATIC"), windows_sys::w!("TOP 5 RAM CONSUMERS"), 0, 22, 178, 200, 14, 104, G_FONT_SUBHEADER);
-        create_ctrl(windows_sys::w!("STATIC"), windows_sys::w!("Loading..."), 0, 22, 202, 240, 16, 105, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Trim"), BS_OWNERDRAW as u32, 268, 201, 44, 18, 601, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Eco"), BS_OWNERDRAW as u32, 318, 201, 44, 18, 701, G_FONT_UI);
+        // Card 2: Top 5 RAM Consumers rows (y=242, 268, 294, 320, 346 — spacious 26px pitch, 22px buttons -> 4px gap!)
+        for idx in 0..5 {
+            let row_y = 242 + idx * 26;
+            let initial_name = if idx == 0 {
+                windows_sys::w!("Loading...")
+            } else {
+                windows_sys::w!("")
+            };
+            create_ctrl(
+                windows_sys::w!("STATIC"),
+                initial_name,
+                0,
+                26,
+                row_y + 2,
+                198,
+                20,
+                105 + idx,
+                G_FONT_UI,
+            );
+            create_ctrl(
+                windows_sys::w!("STATIC"),
+                windows_sys::w!(""),
+                SS_RIGHT,
+                226,
+                row_y + 2,
+                82,
+                20,
+                115 + idx,
+                G_FONT_BOLD,
+            );
+            create_ctrl(
+                windows_sys::w!("BUTTON"),
+                windows_sys::w!("Trim"),
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+                316,
+                row_y,
+                46,
+                22,
+                601 + idx,
+                G_FONT_DESC,
+            );
+            create_ctrl(
+                windows_sys::w!("BUTTON"),
+                windows_sys::w!("Eco"),
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+                368,
+                row_y,
+                46,
+                22,
+                701 + idx,
+                G_FONT_DESC,
+            );
+        }
 
-        create_ctrl(windows_sys::w!("STATIC"), windows_sys::w!(""), 0, 22, 216, 240, 16, 106, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Trim"), BS_OWNERDRAW as u32, 268, 215, 44, 18, 602, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Eco"), BS_OWNERDRAW as u32, 318, 215, 44, 18, 702, G_FONT_UI);
+        // Card 3: Optimization Pipeline — 7 dark owner-drawn checkbox rows (auto-save on click!)
+        let policy_labels: [(i32, *const u16); 7] = [
+            (301, windows_sys::w!("Purge Standby Page List")),
+            (302, windows_sys::w!("Low-Priority Standby Purge")),
+            (303, windows_sys::w!("Flush Modified Page List")),
+            (304, windows_sys::w!("Trim System File Cache")),
+            (305, windows_sys::w!("Trim Background Working Sets")),
+            (306, windows_sys::w!("Enable Game & Foreground Shield")),
+            (307, windows_sys::w!("Auto-optimize when RAM exceeds 80%")),
+        ];
+        for (idx, &(ctrl_id, label)) in policy_labels.iter().enumerate() {
+            create_ctrl(
+                windows_sys::w!("BUTTON"),
+                label,
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+                24,
+                419 + (idx as i32) * 23,
+                392,
+                22,
+                ctrl_id,
+                G_FONT_UI,
+            );
+        }
 
-        create_ctrl(windows_sys::w!("STATIC"), windows_sys::w!(""), 0, 22, 230, 240, 16, 107, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Trim"), BS_OWNERDRAW as u32, 268, 229, 44, 18, 603, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Eco"), BS_OWNERDRAW as u32, 318, 229, 44, 18, 703, G_FONT_UI);
+        // Footer action buttons (y=592..624, x=14..426)
+        create_ctrl(
+            windows_sys::w!("BUTTON"),
+            windows_sys::w!("Settings..."),
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+            14,
+            592,
+            132,
+            32,
+            401,
+            G_FONT_UI,
+        );
+        create_ctrl(
+            windows_sys::w!("BUTTON"),
+            windows_sys::w!("Minimize to Tray"),
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+            154,
+            592,
+            136,
+            32,
+            402,
+            G_FONT_UI,
+        );
+        create_ctrl(
+            windows_sys::w!("BUTTON"),
+            windows_sys::w!("Exit"),
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+            298,
+            592,
+            128,
+            32,
+            403,
+            G_FONT_UI,
+        );
 
-        create_ctrl(windows_sys::w!("STATIC"), windows_sys::w!(""), 0, 22, 244, 240, 16, 108, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Trim"), BS_OWNERDRAW as u32, 268, 243, 44, 18, 604, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Eco"), BS_OWNERDRAW as u32, 318, 243, 44, 18, 704, G_FONT_UI);
-
-        create_ctrl(windows_sys::w!("STATIC"), windows_sys::w!(""), 0, 22, 258, 240, 16, 109, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Trim"), BS_OWNERDRAW as u32, 268, 257, 44, 18, 605, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Eco"), BS_OWNERDRAW as u32, 318, 257, 44, 18, 705, G_FONT_UI);
-        // Card 2: Optimization Pipeline Checkboxes
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Purge Standby Page List"), BS_AUTOCHECKBOX as u32, 22, 322, 340, 20, 301, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Low-Priority Standby Purge"), BS_AUTOCHECKBOX as u32, 22, 343, 340, 20, 302, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Flush Modified Page List"), BS_AUTOCHECKBOX as u32, 22, 364, 340, 20, 303, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Trim System File Cache"), BS_AUTOCHECKBOX as u32, 22, 385, 340, 20, 304, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Trim Background Working Sets"), BS_AUTOCHECKBOX as u32, 22, 406, 340, 20, 305, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Enable Game && Foreground Shield"), BS_AUTOCHECKBOX as u32, 22, 427, 340, 20, 306, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Auto-optimize when RAM exceeds 80%"), BS_AUTOCHECKBOX as u32, 22, 448, 340, 20, 307, G_FONT_UI);
-
-        // Footer action buttons
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Settings..."), BS_OWNERDRAW as u32, 12, 484, 114, 30, 401, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Minimize to Tray"), BS_OWNERDRAW as u32, 132, 484, 126, 30, 402, G_FONT_UI);
-        create_ctrl(windows_sys::w!("BUTTON"), windows_sys::w!("Exit"), BS_OWNERDRAW as u32, 264, 484, 108, 30, 403, G_FONT_UI);
         load_config_to_controls(hwnd);
         update_stats_display(hwnd);
         update_top_processes(hwnd);
 
-        // Register explorer taskbar restart message
         WM_TASKBAR_CREATED = RegisterWindowMessageW(windows_sys::w!("TaskbarCreated"));
 
-        // Setup Tray Icon
         let stats = memory::get_memory_stats().unwrap_or(memory::MemoryStats {
             total_phys_mb: 0,
             avail_phys_mb: 0,
@@ -662,8 +952,15 @@ pub fn run_application(start_minimized: bool) {
         nid.dwInfoFlags = NIIF_INFO;
 
         let cur_res = crate::core::timer_res::TimerResolutionGuard::get_current_resolution_ms();
-        let standby_mb = G_EXT_STATS.lock().ok().and_then(|lock| *lock).map_or(0, |s| s.standby_total_mb);
-        let tip = format!("{}\0", format_tray_tooltip(stats.used_percent, standby_mb, cur_res));
+        let standby_mb = G_EXT_STATS
+            .lock()
+            .ok()
+            .and_then(|lock| *lock)
+            .map_or(0, |s| s.standby_total_mb);
+        let tip = format!(
+            "{}\0",
+            format_tray_tooltip(stats.used_percent, standby_mb, cur_res)
+        );
         let tip_wide: Vec<u16> = tip.encode_utf16().collect();
         let copy_len = tip_wide.len().min(nid.szTip.len());
         nid.szTip[..copy_len].copy_from_slice(&tip_wide[..copy_len]);
@@ -687,7 +984,12 @@ pub fn run_application(start_minimized: bool) {
             SetForegroundWindow(hwnd);
         }
 
-        let interval_ms = (config.general.tray_update_interval_sec.clamp(1, 10) * 1000) as u32;
+        // Restore Gaming HUD automatically on startup if user enabled it
+        if config.general.gaming_hud_enabled {
+            crate::ui::hud::show_hud();
+        }
+
+        let interval_ms = config.general.tray_update_interval_sec.clamp(1, 10) * 1000;
         SetTimer(hwnd, TIMER_ID, interval_ms, None);
         SetTimer(hwnd, PROCESS_TIMER_ID, 5000, None);
         if let Ok(mut lock) = LAST_PERIODIC_CLEAN.lock() {
@@ -697,13 +999,16 @@ pub fn run_application(start_minimized: bool) {
             *lock = Some(Instant::now());
         }
 
-        // Register global hotkey Ctrl+Alt+M if enabled.
-        if !sync_global_hotkey(hwnd, get_config().general.global_hotkey_enabled) {
+        if !sync_global_hotkey(hwnd, config.general.global_hotkey_enabled) {
             set_text(hwnd, 103, "Status: Ctrl+Alt+M is already in use.");
         } else if !crate::core::privileges::is_elevated() {
-            set_text(hwnd, 103, "Status: Ready (Standard User - Standby requires Admin).");
+            set_text(
+                hwnd,
+                103,
+                "Status: Ready (Standard User — Standby/Combine need Admin).",
+            );
         }
-        if get_config().updates.check_on_startup {
+        if config.updates.check_on_startup {
             trigger_update_check(hwnd, false);
         }
 
@@ -720,7 +1025,138 @@ pub fn run_application(start_minimized: bool) {
     }
 }
 
-unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe fn draw_policy_checkbox_row(
+    hdc: HDC,
+    rc: &RECT,
+    ctrl_hwnd: HWND,
+    ctrl_id: i32,
+    is_hover: bool,
+) {
+    let checked = is_checked(std::ptr::null_mut(), ctrl_id);
+    let is_admin = crate::core::privileges::is_elevated();
+    let needs_admin = matches!(ctrl_id, 301 | 302 | 303 | 304) && !is_admin;
+
+    // Row background (card bg or subtle hover surface)
+    let bg_brush = if is_hover {
+        G_SURFACE_HOVER_BRUSH
+    } else {
+        G_CARD_BRUSH
+    };
+    let null_pen = GetStockObject(NULL_PEN as i32);
+    let old_brush = SelectObject(hdc, bg_brush);
+    let old_pen = SelectObject(hdc, null_pen);
+    if is_hover {
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, s(5), s(5));
+    } else {
+        FillRect(hdc, rc, G_CARD_BRUSH);
+    }
+
+    // Custom 14x14 rounded checkbox square
+    let box_sz = s(14);
+    let box_x = rc.left + s(6);
+    let box_y = rc.top + (rc.bottom - rc.top - box_sz) / 2;
+    let box_brush = if checked {
+        G_ACCENT_BRUSH
+    } else {
+        G_SURFACE_BRUSH
+    };
+    let box_pen = if checked {
+        G_ACCENT_PEN
+    } else if is_hover {
+        G_BORDER_HOVER_PEN
+    } else {
+        G_BORDER_PEN
+    };
+    SelectObject(hdc, box_brush);
+    SelectObject(hdc, box_pen);
+    RoundRect(
+        hdc,
+        box_x,
+        box_y,
+        box_x + box_sz,
+        box_y + box_sz,
+        s(4),
+        s(4),
+    );
+
+    // Crisp vector checkmark inside checked box
+    if checked {
+        SelectObject(hdc, G_CHECK_PEN);
+        let x1 = box_x + s(3);
+        let y1 = box_y + s(7);
+        let x2 = box_x + s(6);
+        let y2 = box_y + s(10);
+        let x3 = box_x + s(11);
+        let y3 = box_y + s(4);
+        MoveToEx(hdc, x1, y1, std::ptr::null_mut());
+        LineTo(hdc, x2, y2);
+        LineTo(hdc, x3, y3);
+    }
+
+    SelectObject(hdc, old_pen);
+    SelectObject(hdc, old_brush);
+
+    // Label text read directly from control so dynamic threshold (ID 307) always matches
+    let mut text_buf = [0u16; 96];
+    let len = GetWindowTextW(ctrl_hwnd, text_buf.as_mut_ptr(), text_buf.len() as i32);
+    let right_limit = if needs_admin {
+        rc.right - s(54)
+    } else {
+        rc.right - s(8)
+    };
+    SetBkMode(hdc, TRANSPARENT as i32);
+    let old_font = SelectObject(hdc, G_FONT_UI);
+    SetTextColor(
+        hdc,
+        if checked {
+            COLOR_TEXT_PRIMARY
+        } else {
+            COLOR_TEXT_SECONDARY
+        },
+    );
+    let mut txt_rc = RECT {
+        left: box_x + box_sz + s(9),
+        top: rc.top,
+        right: right_limit,
+        bottom: rc.bottom,
+    };
+    if len > 0 {
+        DrawTextW(
+            hdc,
+            text_buf.as_ptr(),
+            len,
+            &mut txt_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+    }
+
+    if needs_admin {
+        SelectObject(hdc, G_FONT_BADGE);
+        SetTextColor(hdc, COLOR_WARNING);
+        let mut pill_rc = RECT {
+            left: rc.right - s(48),
+            top: rc.top,
+            right: rc.right - s(6),
+            bottom: rc.bottom,
+        };
+        DrawTextW(
+            hdc,
+            windows_sys::w!("ADMIN"),
+            -1,
+            &mut pill_rc,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+    }
+
+    SelectObject(hdc, old_font);
+}
+
+unsafe extern "system" fn main_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     if WM_TASKBAR_CREATED != 0 && msg == WM_TASKBAR_CREATED {
         G_LAST_TRAY_PERCENT = None;
         update_tray_icon(hwnd, true);
@@ -743,22 +1179,28 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 let click_action = with_config(|cfg| cfg.tray.click_action.clone());
                 if click_action == TrayClickAction::QuickOptimize {
                     let cfg = get_config();
-                    let before = memory::get_memory_stats().map(|s| s.avail_phys_mb).unwrap_or(0);
+                    let before = memory::get_memory_stats()
+                        .map(|s| s.avail_phys_mb)
+                        .unwrap_or(0);
                     let _ = cleaner::perform_clean(&cfg, false);
-                    let after = memory::get_memory_stats().map(|s| s.avail_phys_mb).unwrap_or(0);
+                    let after = memory::get_memory_stats()
+                        .map(|s| s.avail_phys_mb)
+                        .unwrap_or(0);
                     let freed = after.saturating_sub(before);
-                    show_tray_notification(hwnd, "MemClean Optimization", &format!("Freed {} MB physical RAM.", freed));
+                    show_tray_notification(
+                        hwnd,
+                        "MemClean Optimization",
+                        &format!("Freed {} MB physical RAM.", freed),
+                    );
                     update_stats_display(hwnd);
                     update_tray_icon(hwnd, true);
+                } else if IsWindowVisible(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_HIDE);
                 } else {
-                    if IsWindowVisible(hwnd) != 0 {
-                        ShowWindow(hwnd, SW_HIDE);
-                    } else {
-                        ShowWindow(hwnd, SW_RESTORE);
-                        SetForegroundWindow(hwnd);
-                        update_stats_display(hwnd);
-                        update_top_processes(hwnd);
-                    }
+                    ShowWindow(hwnd, SW_RESTORE);
+                    SetForegroundWindow(hwnd);
+                    update_stats_display(hwnd);
+                    update_top_processes(hwnd);
                 }
             } else if event == NIN_BALLOONUSERCLICK {
                 prompt_pending_update(hwnd);
@@ -777,7 +1219,10 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 show_tray_notification(
                     hwnd,
                     "MemClean Update Available",
-                    &format!("Version {} is available! Click this notification to update.", tag),
+                    &format!(
+                        "Version {} is available! Click this notification to update.",
+                        tag
+                    ),
                 );
                 set_text(hwnd, 103, &format!("Status: Update available ({}).", tag));
                 if is_manual {
@@ -788,19 +1233,20 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     show_tray_notification(
                         hwnd,
                         "MemClean",
-                        &format!("You are running the latest version (v{}).", env!("CARGO_PKG_VERSION")),
+                        &format!(
+                            "You are running the latest version (v{}).",
+                            env!("CARGO_PKG_VERSION")
+                        ),
                     );
                     set_text(hwnd, 103, "Status: MemClean is up to date.");
                 }
-            } else if status == 2 {
-                if is_manual {
-                    show_tray_notification(
-                        hwnd,
-                        "MemClean Update Check",
-                        "Could not reach GitHub Releases. Check your internet connection.",
-                    );
-                    set_text(hwnd, 103, "Status: Update check failed.");
-                }
+            } else if status == 2 && is_manual {
+                show_tray_notification(
+                    hwnd,
+                    "MemClean Update Check",
+                    "Could not reach GitHub Releases. Check your internet connection.",
+                );
+                set_text(hwnd, 103, "Status: Update check failed.");
             }
             0
         }
@@ -808,31 +1254,42 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             let hotkey_id = wparam as i32;
             if hotkey_id == HOTKEY_ID {
                 let cfg = get_config();
-                let before = memory::get_memory_stats().map(|s| s.avail_phys_mb).unwrap_or(0);
+                let before = memory::get_memory_stats()
+                    .map(|s| s.avail_phys_mb)
+                    .unwrap_or(0);
                 let _ = cleaner::perform_clean(&cfg, false);
-                let after = memory::get_memory_stats().map(|s| s.avail_phys_mb).unwrap_or(0);
-                let freed = if after > before { after - before } else { 0 };
+                let after = memory::get_memory_stats()
+                    .map(|s| s.avail_phys_mb)
+                    .unwrap_or(0);
+                let freed = after.saturating_sub(before);
                 let status = format!("Status: Hotkey optimized; freed {} MB.", freed);
                 set_text(hwnd, 103, &status);
-                show_tray_notification(hwnd, "MemClean Hotkey", &format!("Freed {} MB RAM.", freed));
+                show_tray_notification(
+                    hwnd,
+                    "MemClean Hotkey",
+                    &format!("Freed {} MB RAM.", freed),
+                );
                 update_stats_display(hwnd);
                 update_tray_icon(hwnd, true);
             } else if hotkey_id == HOTKEY_HUD_ID {
                 crate::ui::hud::toggle_hud();
                 let visible = crate::ui::hud::is_hud_visible();
-                let msg = if visible { "Gaming HUD Enabled (Ctrl+Shift+O to toggle)" } else { "Gaming HUD Hidden" };
+                let msg = if visible {
+                    "Gaming HUD Enabled (Ctrl+Shift+O to toggle)"
+                } else {
+                    "Gaming HUD Hidden"
+                };
                 set_text(hwnd, 103, &format!("Status: {}", msg));
             }
             0
         }
         WM_TIMER => {
-            if wparam as usize == PROCESS_TIMER_ID {
+            if wparam == PROCESS_TIMER_ID {
                 if IsWindowVisible(hwnd) != 0 {
                     update_top_processes(hwnd);
                 }
                 return 0;
             }
-            // Query memory metrics ONCE per tick instead of 3 redundant syscalls
             let ext_res = memory::get_extended_memory_stats().ok();
             let base_res = if ext_res.is_none() {
                 memory::get_memory_stats().ok()
@@ -840,7 +1297,11 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 None
             };
             let (used_percent, avail_phys_mb, standby_mb) = if let Some(ref ext) = ext_res {
-                (ext.used_percent, ext.total_phys_mb.saturating_sub(ext.used_phys_mb), ext.standby_total_mb)
+                (
+                    ext.used_percent,
+                    ext.total_phys_mb.saturating_sub(ext.used_phys_mb),
+                    ext.standby_total_mb,
+                )
             } else if let Some(ref base) = base_res {
                 (base.used_percent, base.avail_phys_mb, 0)
             } else {
@@ -880,7 +1341,6 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             let now = Instant::now();
             let mut force_refresh_after_clean = false;
 
-            // 1. Threshold-based auto-clean (debounced to 120s cooldown to prevent repeated thrashing)
             let can_auto_clean = {
                 let lock = LAST_AUTO_CLEAN.lock().unwrap_or_else(|e| e.into_inner());
                 lock.map_or(false, |last| now.duration_since(last).as_secs() >= 120)
@@ -907,13 +1367,12 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     hwnd,
                     103,
                     &format!(
-                        "Status: Auto-cleaned (RAM {}% > {}%): freed {} MB.",
+                        "Status: Auto-cleaned (RAM {}% >= {}%): freed {} MB.",
                         used_percent, threshold_percent, freed
                     ),
                 );
             }
 
-            // 2. Scheduled timer-based auto-clean (periodic interval, minimum 60s)
             if auto_clean_enabled && auto_timer_enabled && !cleaned_this_tick {
                 let sec = timer_seconds.max(60);
                 let should_timer_clean = {
@@ -932,7 +1391,6 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 }
             }
 
-            // 3. ISLC dual condition check
             if auto_clean_enabled && islc_enabled {
                 if let Some(ref ext) = ext_res {
                     if crate::engine::islc::should_islc_purge(ext, islc_standby_mb, islc_free_mb) {
@@ -943,7 +1401,6 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 }
             }
 
-            // 4. Inactivity / AFK Idle clean check
             if auto_clean_enabled && idle_clean_enabled {
                 let idle_sec = crate::engine::idle::get_user_idle_seconds();
                 if idle_sec < 5 {
@@ -960,7 +1417,6 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 }
             }
 
-            // 5. Sync timer resolution guard
             if let Ok(mut guard_lock) = G_TIMER_GUARD.lock() {
                 if guard_lock.is_none() {
                     let mut guard = crate::core::timer_res::TimerResolutionGuard::new();
@@ -973,7 +1429,6 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 }
             }
 
-            // 6. Periodic 24-hour update check
             if check_updates {
                 let should_check = {
                     let lock = LAST_UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
@@ -993,38 +1448,108 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             }
             0
         }
+        WM_MOUSEMOVE => {
+            let pt = POINT {
+                x: (lparam & 0xFFFF) as i16 as i32,
+                y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let child = ChildWindowFromPoint(hwnd, pt);
+            let new_hover = if !child.is_null() {
+                GetDlgCtrlID(child)
+            } else {
+                0
+            };
+            if new_hover != G_HOVER_ID {
+                let old = G_HOVER_ID;
+                G_HOVER_ID = new_hover;
+                if old != 0 {
+                    let btn = GetDlgItem(hwnd, old);
+                    if !btn.is_null() {
+                        InvalidateRect(btn, std::ptr::null(), 1);
+                    }
+                }
+                if new_hover != 0 {
+                    let btn = GetDlgItem(hwnd, new_hover);
+                    if !btn.is_null() {
+                        InvalidateRect(btn, std::ptr::null(), 1);
+                    }
+                }
+            }
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut tme);
+            0
+        }
+        WM_MOUSELEAVE => {
+            let old = G_HOVER_ID;
+            G_HOVER_ID = 0;
+            if old != 0 {
+                let btn = GetDlgItem(hwnd, old);
+                if !btn.is_null() {
+                    InvalidateRect(btn, std::ptr::null(), 1);
+                }
+            }
+            0
+        }
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as u32;
             match id {
-                201 | 502 => { // Optimize Memory Now
+                // Instant auto-save when any dashboard pipeline policy checkbox is toggled!
+                301..=307 => {
+                    let ctrl_id = id as i32;
+                    let next = !is_checked(hwnd, ctrl_id);
+                    set_checked(hwnd, ctrl_id, next);
+                    save_config_from_controls(hwnd);
+                    set_text(hwnd, 103, "Status: Optimization policy saved.");
+                }
+                201 | 502 => {
                     if id == 201 {
                         save_config_from_controls(hwnd);
                     }
-                    let before = memory::get_memory_stats().map(|s| s.avail_phys_mb).unwrap_or(0);
+                    let before = memory::get_memory_stats()
+                        .map(|s| s.avail_phys_mb)
+                        .unwrap_or(0);
                     let config = get_config();
                     let _ = cleaner::perform_clean(&config, false);
-                    let after = memory::get_memory_stats().map(|s| s.avail_phys_mb).unwrap_or(0);
-                    let freed = if after > before { after - before } else { 0 };
+                    let after = memory::get_memory_stats()
+                        .map(|s| s.avail_phys_mb)
+                        .unwrap_or(0);
+                    let freed = after.saturating_sub(before);
                     let is_admin = crate::core::privileges::is_elevated();
                     let status_msg = if is_admin {
                         format!("Status: Optimized! Freed {} MB RAM.", freed)
                     } else {
-                        format!("Status: Optimized! Freed {} MB RAM (Standard User - Standby skipped).", freed)
+                        format!(
+                            "Status: Optimized! Freed {} MB RAM (Standby skipped — Admin needed).",
+                            freed
+                        )
                     };
                     set_text(hwnd, 103, &status_msg);
                     update_stats_display(hwnd);
                     update_tray_icon(hwnd, true);
 
                     if id == 502 {
-                        show_tray_notification(hwnd, "MemClean Optimization", &format!("Freed {} MB physical RAM.", freed));
+                        show_tray_notification(
+                            hwnd,
+                            "MemClean Optimization",
+                            &format!("Freed {} MB physical RAM.", freed),
+                        );
                     }
                 }
-                202 | 503 => { // Purge Standby
+                202 | 503 => {
                     match crate::core::ntdll::purge_standby_list() {
                         Ok(()) => set_text(hwnd, 103, "Status: Standby list purged."),
                         Err(_) => {
                             if !crate::core::privileges::is_elevated() {
-                                set_text(hwnd, 103, "Status: Standby purge failed (Requires Administrator).");
+                                set_text(
+                                    hwnd,
+                                    103,
+                                    "Status: Standby purge failed (Requires Administrator).",
+                                );
                             } else {
                                 set_text(hwnd, 103, "Status: Standby purge failed.");
                             }
@@ -1033,12 +1558,23 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     update_stats_display(hwnd);
                     update_tray_icon(hwnd, true);
                 }
-                203 | 507 => { // Combine Pages
+                203 | 507 => {
                     match cleaner::combine_pages_only() {
-                        Ok(c) => set_text(hwnd, 103, &format!("Status: Combined {} pages ({:.1} MB saved).", c.pages_combined, c.mb_saved)),
+                        Ok(c) => set_text(
+                            hwnd,
+                            103,
+                            &format!(
+                                "Status: Combined {} pages ({:.1} MB saved).",
+                                c.pages_combined, c.mb_saved
+                            ),
+                        ),
                         Err(e) => {
                             if !crate::core::privileges::is_elevated() {
-                                set_text(hwnd, 103, "Status: Combine failed (Requires Administrator).");
+                                set_text(
+                                    hwnd,
+                                    103,
+                                    "Status: Combine failed (Requires Administrator).",
+                                );
                             } else {
                                 set_text(hwnd, 103, &format!("Status: Combine failed: {}", e));
                             }
@@ -1047,8 +1583,9 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     update_stats_display(hwnd);
                     update_tray_icon(hwnd, true);
                 }
-                508 => { // Toggle Timer Resolution
-                    let cur_res = crate::core::timer_res::TimerResolutionGuard::get_current_resolution_ms();
+                508 => {
+                    let cur_res =
+                        crate::core::timer_res::TimerResolutionGuard::get_current_resolution_ms();
                     let target_mode = if cur_res <= 0.6 {
                         crate::core::timer_res::TimerResolutionMode::Default
                     } else {
@@ -1059,52 +1596,61 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                             let _ = guard.set_mode(target_mode);
                         }
                     }
-                    let updated_res = crate::core::timer_res::TimerResolutionGuard::get_current_resolution_ms();
-                    set_text(hwnd, 103, &format!("Status: Timer resolution set to {:.3} ms.", updated_res));
+                    let updated_res =
+                        crate::core::timer_res::TimerResolutionGuard::get_current_resolution_ms();
+                    set_text(
+                        hwnd,
+                        103,
+                        &format!("Status: Timer resolution set to {:.3} ms.", updated_res),
+                    );
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                     update_tray_icon(hwnd, false);
                 }
-                509 => { // Check for Updates...
+                509 => {
                     set_text(hwnd, 103, "Status: Checking for updates...");
                     trigger_update_check(hwnd, true);
                 }
-                401 | 506 => { // Settings dialog
+                401 | 506 => {
                     save_config_from_controls(hwnd);
-                    crate::ui::dialog::show_settings_dialog(hwnd);
+                    let saved = crate::ui::dialog::show_settings_dialog(hwnd);
                     {
-                        let mut lock = CACHED_CONFIG.lock().unwrap();
+                        let mut lock = CACHED_CONFIG.lock().unwrap_or_else(|e| e.into_inner());
                         *lock = Some(AppConfig::load());
                     }
                     load_config_to_controls(hwnd);
-                    let hotkey_enabled = get_config().general.global_hotkey_enabled;
-                    if !sync_global_hotkey(hwnd, hotkey_enabled) {
+                    let cfg = get_config();
+                    if !sync_global_hotkey(hwnd, cfg.general.global_hotkey_enabled) {
                         set_text(hwnd, 103, "Status: Ctrl+Alt+M is already in use.");
-                    } else {
+                    } else if saved {
                         set_text(hwnd, 103, "Status: Settings saved successfully.");
                     }
-                    let interval_ms = get_config().general.tray_update_interval_sec.clamp(1, 10) * 1000;
+                    let interval_ms = cfg.general.tray_update_interval_sec.clamp(1, 10) * 1000;
                     SetTimer(hwnd, TIMER_ID, interval_ms, None);
                     update_stats_display(hwnd);
                     update_tray_icon(hwnd, true);
                 }
-                402 => { // Minimize to Tray
+                402 => {
                     ShowWindow(hwnd, SW_HIDE);
                 }
-                403 | 505 => { // Exit
+                403 | 505 => {
                     DestroyWindow(hwnd);
                 }
-                501 => { // Open MemClean
+                501 => {
                     ShowWindow(hwnd, SW_RESTORE);
                     SetForegroundWindow(hwnd);
                     update_stats_display(hwnd);
                     update_top_processes(hwnd);
                 }
-                504 => { // Empty Working Sets
+                504 => {
                     match crate::core::ntdll::empty_system_working_sets() {
                         Ok(()) => set_text(hwnd, 103, "Status: Working sets emptied."),
                         Err(_) => {
                             if !crate::core::privileges::is_elevated() {
-                                set_text(hwnd, 103, "Status: Empty working sets failed (Requires Administrator).");
+                                set_text(
+                                    hwnd,
+                                    103,
+                                    "Status: Empty working sets failed (Requires Administrator).",
+                                );
                             } else {
                                 set_text(hwnd, 103, "Status: Empty working sets failed.");
                             }
@@ -1114,24 +1660,44 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 }
                 601..=605 => {
                     let index = (id - 601) as usize;
-                    let pid = TOP_PROCESSES.lock().ok()
-                        .and_then(|processes| processes.get(index).map(|process| process.pid));
-                    if let Some(pid) = pid {
-                        match crate::core::process::trim_process_working_set(pid) {
-                            Ok(()) => set_text(hwnd, 103, "Status: Process working set trimmed."),
-                            Err(_) => set_text(hwnd, 103, "Status: Process could not be trimmed."),
+                    let proc_info = TOP_PROCESSES
+                        .lock()
+                        .ok()
+                        .and_then(|processes| processes.get(index).cloned());
+                    if let Some(p) = proc_info {
+                        match crate::core::process::trim_process_working_set(p.pid) {
+                            Ok(()) => set_text(
+                                hwnd,
+                                103,
+                                &format!("Status: Trimmed {} (PID {}).", p.name, p.pid),
+                            ),
+                            Err(_) => set_text(
+                                hwnd,
+                                103,
+                                &format!("Status: Could not trim {} (protected).", p.name),
+                            ),
                         }
                         update_top_processes(hwnd);
                     }
                 }
                 701..=705 => {
                     let index = (id - 701) as usize;
-                    let proc = TOP_PROCESSES.lock().ok()
+                    let proc_info = TOP_PROCESSES
+                        .lock()
+                        .ok()
                         .and_then(|processes| processes.get(index).cloned());
-                    if let Some(p) = proc {
+                    if let Some(p) = proc_info {
                         match crate::core::process::set_process_eco_qos(p.pid, true) {
-                            Ok(()) => set_text(hwnd, 103, &format!("Status: Enabled EcoQoS on {} (PID {}).", p.name, p.pid)),
-                            Err(e) => set_text(hwnd, 103, &format!("Status: EcoQoS failed for {}: {}", p.name, e)),
+                            Ok(()) => set_text(
+                                hwnd,
+                                103,
+                                &format!("Status: Enabled EcoQoS on {} (PID {}).", p.name, p.pid),
+                            ),
+                            Err(e) => set_text(
+                                hwnd,
+                                103,
+                                &format!("Status: EcoQoS failed for {}: {}", p.name, e),
+                            ),
                         }
                     }
                 }
@@ -1146,41 +1712,125 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 
             let mut client_rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut client_rc);
-            FillRect(hdc, &client_rc, G_BG_BRUSH);
+            let w = (client_rc.right - client_rc.left).max(1);
+            let h = (client_rc.bottom - client_rc.top).max(1);
 
-            // Card 1: Telemetry (12, 10, 372, 126)
-            let old_brush = SelectObject(hdc, G_CARD_BRUSH);
-            let old_pen = SelectObject(hdc, G_BORDER_PEN);
-            RoundRect(hdc, 12, 10, 372, 126, 10, 10);
+            let mem_dc = ensure_backbuffer(hdc, w, h);
+            FillRect(mem_dc, &client_rc, G_BG_BRUSH);
 
-            // Card 1 Header (reuses cached G_LOGO_ICON_24 - zero HICON leaks)
-            SetBkMode(hdc, TRANSPARENT as i32);
-            SetTextColor(hdc, 0x00747778); // Muted gray #787774
-            let old_font = SelectObject(hdc, G_FONT_SUBHEADER);
+            // Card 1: Telemetry (14, 12, 426, 152)
+            let old_brush = SelectObject(mem_dc, G_CARD_BRUSH);
+            let old_pen = SelectObject(mem_dc, G_BORDER_PEN);
+            RoundRect(mem_dc, s(14), s(12), s(426), s(152), s(12), s(12));
+
+            SetBkMode(mem_dc, TRANSPARENT as i32);
             if !G_LOGO_ICON_24.is_null() {
-                DrawIconEx(hdc, 22, 14, G_LOGO_ICON_24, 20, 20, 0, std::ptr::null_mut(), DI_NORMAL);
+                DrawIconEx(
+                    mem_dc,
+                    s(24),
+                    s(20),
+                    G_LOGO_ICON_24,
+                    s(20),
+                    s(20),
+                    0,
+                    std::ptr::null_mut(),
+                    DI_NORMAL,
+                );
             }
-            let is_admin = crate::core::privileges::is_elevated();
-            let header1 = if is_admin {
-                windows_sys::w!("MEMCLEAN — PHYSICAL RAM TELEMETRY")
-            } else {
-                windows_sys::w!("MEMCLEAN — RAM TELEMETRY (STANDARD USER)")
+
+            // Disjoint header zones -> zero collision at any DPI or mode!
+            let old_font = SelectObject(mem_dc, G_FONT_SUBHEADER);
+            SetTextColor(mem_dc, COLOR_TEXT_SECONDARY);
+            let mut h1_rc = RECT {
+                left: s(50),
+                top: s(22),
+                right: s(238),
+                bottom: s(38),
             };
-            let mut h1_rc = RECT { left: 47, top: 17, right: 290, bottom: 32 };
-            DrawTextW(hdc, header1, -1, &mut h1_rc, DT_SINGLELINE);
-            let cur_res = crate::core::timer_res::TimerResolutionGuard::get_current_resolution_ms();
-            let timer_str = format!("Timer: {:.3} ms\0", cur_res);
+            DrawTextW(
+                mem_dc,
+                windows_sys::w!("PHYSICAL RAM TELEMETRY"),
+                -1,
+                &mut h1_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+
+            let is_admin = crate::core::privileges::is_elevated();
+            SelectObject(mem_dc, G_FONT_BADGE);
+            SetTextColor(
+                mem_dc,
+                if is_admin {
+                    COLOR_SUCCESS
+                } else {
+                    COLOR_WARNING
+                },
+            );
+            let badge_txt = if is_admin {
+                windows_sys::w!("● ADMIN")
+            } else {
+                windows_sys::w!("● STANDARD")
+            };
+            let mut badge_rc = RECT {
+                left: s(238),
+                top: s(22),
+                right: s(324),
+                bottom: s(38),
+            };
+            DrawTextW(
+                mem_dc,
+                badge_txt,
+                -1,
+                &mut badge_rc,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+
+            let cur_res =
+                crate::core::timer_res::TimerResolutionGuard::get_current_resolution_ms();
+            SetTextColor(
+                mem_dc,
+                if cur_res <= 1.0 {
+                    COLOR_SUCCESS
+                } else {
+                    COLOR_TEXT_MUTED
+                },
+            );
+            let timer_str = format!("{:.3} ms\0", cur_res);
             let timer_wide: Vec<u16> = timer_str.encode_utf16().collect();
-            let mut timer_rc = RECT { left: 240, top: 17, right: 362, bottom: 32 };
-            DrawTextW(hdc, timer_wide.as_ptr(), -1, &mut timer_rc, DT_RIGHT | DT_SINGLELINE);
+            let mut timer_rc = RECT {
+                left: s(328),
+                top: s(22),
+                right: s(414),
+                bottom: s(38),
+            };
+            DrawTextW(
+                mem_dc,
+                timer_wide.as_ptr(),
+                -1,
+                &mut timer_rc,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
 
-            // Progress bar track at (22, 36, 362, 42)
+            // Multi-segment RAM progress bar track (x=26..414, y=73..81)
+            let bar_l = s(26);
+            let bar_r = s(414);
+            let bar_t = s(73);
+            let bar_b = s(81);
+            let bar_w = bar_r - bar_l;
+            let bar_rad = s(4);
+
             let null_pen = GetStockObject(NULL_PEN as i32);
-            SelectObject(hdc, null_pen);
-            SelectObject(hdc, G_TRACK_BRUSH);
-            RoundRect(hdc, 22, 36, 362, 42, 4, 4);
+            SelectObject(mem_dc, null_pen);
+            SelectObject(mem_dc, G_SURFACE_BRUSH);
+            RoundRect(mem_dc, bar_l, bar_t, bar_r, bar_b, bar_rad, bar_rad);
 
-            // Segmented progress bar fill (uses pre-created GDI brushes - zero per-paint allocs/leaks)
+            let used_bar_brush = if G_USED_PERCENT > 85 {
+                G_BAR_DANGER_BRUSH
+            } else if G_USED_PERCENT > 75 {
+                G_BAR_MODIFIED_BRUSH
+            } else {
+                G_ACCENT_BRUSH
+            };
+
             let ext_stats = G_EXT_STATS.lock().ok().and_then(|lock| *lock);
             if let Some(ext) = ext_stats {
                 let (in_use_w, standby_w, mod_w, _rem_w) = calculate_memory_bar_segments(
@@ -1188,131 +1838,306 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     ext.used_phys_mb,
                     ext.standby_total_mb,
                     ext.modified_mb,
-                    340,
+                    bar_w,
                 );
-                let mut cur_x = 22;
+                let mut cur_x = bar_l;
                 if in_use_w > 0 {
-                    SelectObject(hdc, G_BAR_USED_BRUSH);
-                    RoundRect(hdc, cur_x, 36, (cur_x + in_use_w).min(362), 42, 4, 4);
+                    SelectObject(mem_dc, used_bar_brush);
+                    RoundRect(
+                        mem_dc,
+                        cur_x,
+                        bar_t,
+                        (cur_x + in_use_w).min(bar_r),
+                        bar_b,
+                        bar_rad,
+                        bar_rad,
+                    );
                     cur_x += in_use_w;
                 }
-                if standby_w > 0 && cur_x < 362 {
-                    SelectObject(hdc, G_BAR_STANDBY_BRUSH);
-                    RoundRect(hdc, cur_x, 36, (cur_x + standby_w).min(362), 42, 4, 4);
+                if standby_w > 0 && cur_x < bar_r {
+                    SelectObject(mem_dc, G_BAR_STANDBY_BRUSH);
+                    RoundRect(
+                        mem_dc,
+                        cur_x,
+                        bar_t,
+                        (cur_x + standby_w).min(bar_r),
+                        bar_b,
+                        bar_rad,
+                        bar_rad,
+                    );
                     cur_x += standby_w;
                 }
-                if mod_w > 0 && cur_x < 362 {
-                    SelectObject(hdc, G_BAR_MODIFIED_BRUSH);
-                    RoundRect(hdc, cur_x, 36, (cur_x + mod_w).min(362), 42, 4, 4);
+                if mod_w > 0 && cur_x < bar_r {
+                    SelectObject(mem_dc, G_BAR_MODIFIED_BRUSH);
+                    RoundRect(
+                        mem_dc,
+                        cur_x,
+                        bar_t,
+                        (cur_x + mod_w).min(bar_r),
+                        bar_b,
+                        bar_rad,
+                        bar_rad,
+                    );
                 }
             } else {
                 let pct = G_USED_PERCENT.min(100);
                 if pct > 0 {
-                    SelectObject(hdc, G_BAR_USED_BRUSH);
-                    let track_w = 362 - 22;
-                    let fill_w = ((track_w as u32 * pct) / 100) as i32;
-                    RoundRect(hdc, 22, 36, 22 + fill_w.max(6), 42, 4, 4);
+                    SelectObject(mem_dc, used_bar_brush);
+                    let fill_w = ((bar_w as u32 * pct) / 100) as i32;
+                    RoundRect(
+                        mem_dc,
+                        bar_l,
+                        bar_t,
+                        bar_l + fill_w.max(s(6)),
+                        bar_b,
+                        bar_rad,
+                        bar_rad,
+                    );
                 }
             }
 
-            // Top consumers card
-            SelectObject(hdc, G_CARD_BRUSH);
-            SelectObject(hdc, G_BORDER_PEN);
-            RoundRect(hdc, 12, 170, 372, 280, 10, 10);
-            SetBkMode(hdc, TRANSPARENT as i32);
-            SelectObject(hdc, G_FONT_SUBHEADER);
-            SetTextColor(hdc, 0x00747778);
-            let top_header = windows_sys::w!("TOP 5 RAM CONSUMERS");
-            let mut top_header_rc = RECT { left: 22, top: 178, right: 362, bottom: 192 };
-            DrawTextW(hdc, top_header, -1, &mut top_header_rc, DT_SINGLELINE);
-            SelectObject(hdc, G_BORDER_PEN);
-            MoveToEx(hdc, 22, 196, std::ptr::null_mut());
-            LineTo(hdc, 362, 196);
+            // Inline 4-swatch bar legend (y=86..102)
+            SelectObject(mem_dc, G_FONT_DESC);
+            SetTextColor(mem_dc, COLOR_TEXT_MUTED);
+            let legend_items: [(i32, HBRUSH, *const u16); 4] = [
+                (26, used_bar_brush, windows_sys::w!("In-Use")),
+                (108, G_BAR_STANDBY_BRUSH, windows_sys::w!("Standby")),
+                (198, G_BAR_MODIFIED_BRUSH, windows_sys::w!("Modified")),
+                (292, G_SURFACE_BRUSH, windows_sys::w!("Free")),
+            ];
+            let dot_sz = s(7);
+            let dot_y = s(91);
+            for (lx, brush, label) in legend_items {
+                SelectObject(mem_dc, brush);
+                RoundRect(
+                    mem_dc,
+                    s(lx),
+                    dot_y,
+                    s(lx) + dot_sz,
+                    dot_y + dot_sz,
+                    dot_sz,
+                    dot_sz,
+                );
+                let mut lrc = RECT {
+                    left: s(lx) + dot_sz + s(5),
+                    top: s(86),
+                    right: s(lx) + s(78),
+                    bottom: s(102),
+                };
+                DrawTextW(
+                    mem_dc,
+                    label,
+                    -1,
+                    &mut lrc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+            }
 
-            // Optimization pipeline card
-            SelectObject(hdc, G_CARD_BRUSH);
-            SelectObject(hdc, G_BORDER_PEN);
-            RoundRect(hdc, 12, 288, 372, 472, 10, 10);
-            SelectObject(hdc, G_FONT_SUBHEADER);
-            SetTextColor(hdc, 0x00747778);
-            let header2 = windows_sys::w!("OPTIMIZATION PIPELINE");
-            let mut h2_rc = RECT { left: 22, top: 296, right: 362, bottom: 310 };
-            DrawTextW(hdc, header2, -1, &mut h2_rc, DT_SINGLELINE);
-            SelectObject(hdc, G_BORDER_PEN);
-            MoveToEx(hdc, 22, 316, std::ptr::null_mut());
-            LineTo(hdc, 362, 316);
-            // Restore DC
-            SelectObject(hdc, old_brush);
-            SelectObject(hdc, old_pen);
-            SelectObject(hdc, old_font);
-            EndPaint(hwnd, &ps);
+            // Card 2: Top 5 RAM Consumers (14, 206, 426, 374)
+            SelectObject(mem_dc, G_CARD_BRUSH);
+            SelectObject(mem_dc, G_BORDER_PEN);
+            RoundRect(mem_dc, s(14), s(206), s(426), s(374), s(12), s(12));
+            SelectObject(mem_dc, G_FONT_SUBHEADER);
+            SetTextColor(mem_dc, COLOR_TEXT_SECONDARY);
+            let mut top_hdr_rc = RECT {
+                left: s(26),
+                top: s(215),
+                right: s(230),
+                bottom: s(231),
+            };
+            DrawTextW(
+                mem_dc,
+                windows_sys::w!("TOP 5 RAM CONSUMERS"),
+                -1,
+                &mut top_hdr_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(mem_dc, G_FONT_BADGE);
+            SetTextColor(mem_dc, COLOR_TEXT_MUTED);
+            let mut ws_hdr_rc = RECT {
+                left: s(226),
+                top: s(215),
+                right: s(308),
+                bottom: s(231),
+            };
+            DrawTextW(
+                mem_dc,
+                windows_sys::w!("WORKING SET"),
+                -1,
+                &mut ws_hdr_rc,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(mem_dc, G_DIVIDER_PEN);
+            MoveToEx(mem_dc, s(26), s(236), std::ptr::null_mut());
+            LineTo(mem_dc, s(414), s(236));
+
+            // Card 3: Optimization Pipeline (14, 384, 426, 584)
+            SelectObject(mem_dc, G_CARD_BRUSH);
+            SelectObject(mem_dc, G_BORDER_PEN);
+            RoundRect(mem_dc, s(14), s(384), s(426), s(584), s(12), s(12));
+            SelectObject(mem_dc, G_FONT_SUBHEADER);
+            SetTextColor(mem_dc, COLOR_TEXT_SECONDARY);
+            let mut pipe_hdr_rc = RECT {
+                left: s(26),
+                top: s(393),
+                right: s(260),
+                bottom: s(409),
+            };
+            DrawTextW(
+                mem_dc,
+                windows_sys::w!("OPTIMIZATION PIPELINE"),
+                -1,
+                &mut pipe_hdr_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(mem_dc, G_FONT_BADGE);
+            SetTextColor(mem_dc, COLOR_TEXT_MUTED);
+            let mut save_hint_rc = RECT {
+                left: s(290),
+                top: s(393),
+                right: s(414),
+                bottom: s(409),
+            };
+            DrawTextW(
+                mem_dc,
+                windows_sys::w!("AUTO-SAVES"),
+                -1,
+                &mut save_hint_rc,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(mem_dc, G_DIVIDER_PEN);
+            MoveToEx(mem_dc, s(26), s(414), std::ptr::null_mut());
+            LineTo(mem_dc, s(414), s(414));
+
+            SelectObject(mem_dc, old_brush);
+            SelectObject(mem_dc, old_pen);
+            SelectObject(mem_dc, old_font);
+
+            BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+            EndPaint(hwnd, &mut ps);
             0
         }
         WM_CTLCOLORSTATIC => {
-            let hdc = wparam as windows_sys::Win32::Graphics::Gdi::HDC;
+            let hdc = wparam as HDC;
             SetBkMode(hdc, TRANSPARENT as i32);
             let ctrl_id = GetDlgCtrlID(lparam as HWND);
-            if ctrl_id == 101 { // RAM Used
-                SetTextColor(hdc, 0x00111111);
-            } else if ctrl_id == 102 || ctrl_id == 103 { // Stats secondary
-                SetTextColor(hdc, 0x00787774);
+            if ctrl_id == 101 {
+                SetTextColor(hdc, COLOR_TEXT_PRIMARY);
+            } else if ctrl_id == 102 {
+                SetTextColor(hdc, COLOR_TEXT_SECONDARY);
+            } else if ctrl_id == 103 {
+                SetTextColor(hdc, COLOR_TEXT_MUTED);
+            } else if (115..=119).contains(&ctrl_id) {
+                SetTextColor(hdc, COLOR_TEXT_SECONDARY);
             } else {
-                SetTextColor(hdc, 0x00111111);
+                SetTextColor(hdc, COLOR_TEXT_PRIMARY);
             }
-            G_CARD_BRUSH as LRESULT // All statics and checkboxes are inside white cards!
-        }
-        WM_CTLCOLORBTN => {
-            let hdc = wparam as windows_sys::Win32::Graphics::Gdi::HDC;
-            SetBkMode(hdc, TRANSPARENT as i32);
-            SetTextColor(hdc, 0x00111111);
             G_CARD_BRUSH as LRESULT
         }
-        WM_CTLCOLORDLG => {
-            G_BG_BRUSH as LRESULT
+        WM_CTLCOLORBTN => {
+            let hdc = wparam as HDC;
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SetTextColor(hdc, COLOR_TEXT_PRIMARY);
+            G_CARD_BRUSH as LRESULT
         }
+        WM_CTLCOLORDLG => G_BG_BRUSH as LRESULT,
         WM_DRAWITEM => {
             let dis = &*(lparam as *const DRAWITEMSTRUCT);
-            if dis.CtlID == 201 {
-                // Primary CTA: Solid off-black #111111, white text, rounded rectangle (pre-created GDI objects)
-                let is_selected = (dis.itemState & ODS_SELECTED) != 0;
-                let brush = if is_selected { G_BTN_PRI_SEL_BRUSH } else { G_BAR_USED_BRUSH };
-                let pen = if is_selected { G_BTN_PRI_SEL_PEN } else { G_BTN_PRI_PEN };
+            let ctrl_id = dis.CtlID as i32;
+            let is_selected = (dis.itemState & ODS_SELECTED) != 0;
+            let is_hover = ctrl_id == G_HOVER_ID;
+
+            if (301..=307).contains(&ctrl_id) {
+                draw_policy_checkbox_row(dis.hDC, &dis.rcItem, dis.hwndItem, ctrl_id, is_hover);
+                return 1;
+            }
+
+            if ctrl_id == 201 {
+                // Primary CTA: Electric Violet (#8B7CFF)
+                let (brush, pen) = if is_selected {
+                    (G_ACCENT_DARK_BRUSH, G_ACCENT_DARK_PEN)
+                } else if is_hover {
+                    (G_ACCENT_HOVER_BRUSH, G_ACCENT_HOVER_PEN)
+                } else {
+                    (G_ACCENT_BRUSH, G_ACCENT_PEN)
+                };
                 let old_brush = SelectObject(dis.hDC, brush);
                 let old_pen = SelectObject(dis.hDC, pen);
-                RoundRect(dis.hDC, dis.rcItem.left, dis.rcItem.top, dis.rcItem.right, dis.rcItem.bottom, 6, 6);
+                RoundRect(
+                    dis.hDC,
+                    dis.rcItem.left,
+                    dis.rcItem.top,
+                    dis.rcItem.right,
+                    dis.rcItem.bottom,
+                    s(8),
+                    s(8),
+                );
                 SelectObject(dis.hDC, old_pen);
                 SelectObject(dis.hDC, old_brush);
 
                 SetBkMode(dis.hDC, TRANSPARENT as i32);
                 SetTextColor(dis.hDC, 0x00FFFFFF);
                 let old_font = SelectObject(dis.hDC, G_FONT_BOLD);
-                let text = windows_sys::w!("Optimize All");
                 let mut rc = dis.rcItem;
-                DrawTextW(dis.hDC, text, -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                DrawTextW(
+                    dis.hDC,
+                    windows_sys::w!("⚡ Optimize All"),
+                    -1,
+                    &mut rc,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
                 SelectObject(dis.hDC, old_font);
                 1
-            } else if dis.CtlID == 202
-                || dis.CtlID == 203
-                || (401..=403).contains(&dis.CtlID)
-                || (601..=605).contains(&dis.CtlID)
-                || (701..=705).contains(&dis.CtlID)
+            } else if ctrl_id == 202
+                || ctrl_id == 203
+                || (401..=403).contains(&ctrl_id)
+                || (601..=605).contains(&ctrl_id)
+                || (701..=705).contains(&ctrl_id)
             {
-                // Secondary & Footer Buttons: pre-created GDI brush + hairline border pen
-                let is_selected = (dis.itemState & ODS_SELECTED) != 0;
-                let brush = if is_selected { G_BTN_SEC_SEL_BRUSH } else { G_CARD_BRUSH };
+                let is_small_pill = (601..=605).contains(&ctrl_id) || (701..=705).contains(&ctrl_id);
+                let (brush, pen) = if is_selected {
+                    (G_SURFACE_PRESSED_BRUSH, G_BORDER_HOVER_PEN)
+                } else if is_hover {
+                    (G_SURFACE_HOVER_BRUSH, G_BORDER_HOVER_PEN)
+                } else if is_small_pill {
+                    (G_SURFACE_BRUSH, G_BORDER_PEN)
+                } else {
+                    (G_CARD_BRUSH, G_BORDER_PEN)
+                };
+                let radius = if is_small_pill { s(5) } else { s(8) };
                 let old_brush = SelectObject(dis.hDC, brush);
-                let old_pen = SelectObject(dis.hDC, G_BORDER_PEN);
-                RoundRect(dis.hDC, dis.rcItem.left, dis.rcItem.top, dis.rcItem.right, dis.rcItem.bottom, 6, 6);
+                let old_pen = SelectObject(dis.hDC, pen);
+                RoundRect(
+                    dis.hDC,
+                    dis.rcItem.left,
+                    dis.rcItem.top,
+                    dis.rcItem.right,
+                    dis.rcItem.bottom,
+                    radius,
+                    radius,
+                );
                 SelectObject(dis.hDC, old_pen);
                 SelectObject(dis.hDC, old_brush);
 
                 SetBkMode(dis.hDC, TRANSPARENT as i32);
-                SetTextColor(dis.hDC, 0x00111111);
-                let old_font = SelectObject(dis.hDC, G_FONT_UI);
-                let text = match dis.CtlID {
+                SetTextColor(
+                    dis.hDC,
+                    if is_hover {
+                        COLOR_TEXT_PRIMARY
+                    } else if is_small_pill {
+                        COLOR_TEXT_PRIMARY
+                    } else {
+                        COLOR_TEXT_SECONDARY
+                    },
+                );
+                let old_font = SelectObject(
+                    dis.hDC,
+                    if is_small_pill { G_FONT_DESC } else { G_FONT_BOLD },
+                );
+                let text = match ctrl_id {
                     202 => windows_sys::w!("Purge Standby"),
                     203 => windows_sys::w!("Combine Pages"),
-                    401 => windows_sys::w!("Settings..."),
+                    401 => windows_sys::w!("⚙ Settings..."),
                     402 => windows_sys::w!("Minimize to Tray"),
                     403 => windows_sys::w!("Exit"),
                     601..=605 => windows_sys::w!("Trim"),
@@ -1320,7 +2145,13 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     _ => windows_sys::w!(""),
                 };
                 let mut rc = dis.rcItem;
-                DrawTextW(dis.hDC, text, -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                DrawTextW(
+                    dis.hDC,
+                    text,
+                    -1,
+                    &mut rc,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
                 SelectObject(dis.hDC, old_font);
                 1
             } else {
@@ -1337,13 +2168,13 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             }
         }
         WM_CLOSE => {
-            // Minimize to tray on close
             ShowWindow(hwnd, SW_HIDE);
             0
         }
         WM_DESTROY => {
             UnregisterHotKey(hwnd, HOTKEY_ID);
             UnregisterHotKey(hwnd, HOTKEY_HUD_ID);
+            release_backbuffer();
             macro_rules! del_gdi {
                 ($obj:ident) => {
                     if !$obj.is_null() {
@@ -1354,18 +2185,27 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             }
             del_gdi!(G_BG_BRUSH);
             del_gdi!(G_CARD_BRUSH);
-            del_gdi!(G_BORDER_PEN);
-            del_gdi!(G_TRACK_BRUSH);
-            del_gdi!(G_BAR_USED_BRUSH);
+            del_gdi!(G_SURFACE_BRUSH);
+            del_gdi!(G_SURFACE_HOVER_BRUSH);
+            del_gdi!(G_SURFACE_PRESSED_BRUSH);
+            del_gdi!(G_ACCENT_BRUSH);
+            del_gdi!(G_ACCENT_HOVER_BRUSH);
+            del_gdi!(G_ACCENT_DARK_BRUSH);
             del_gdi!(G_BAR_STANDBY_BRUSH);
             del_gdi!(G_BAR_MODIFIED_BRUSH);
-            del_gdi!(G_BTN_PRI_SEL_BRUSH);
-            del_gdi!(G_BTN_SEC_SEL_BRUSH);
-            del_gdi!(G_BTN_PRI_PEN);
-            del_gdi!(G_BTN_PRI_SEL_PEN);
+            del_gdi!(G_BAR_DANGER_BRUSH);
+            del_gdi!(G_BORDER_PEN);
+            del_gdi!(G_BORDER_HOVER_PEN);
+            del_gdi!(G_DIVIDER_PEN);
+            del_gdi!(G_ACCENT_PEN);
+            del_gdi!(G_ACCENT_HOVER_PEN);
+            del_gdi!(G_ACCENT_DARK_PEN);
+            del_gdi!(G_CHECK_PEN);
             del_gdi!(G_FONT_UI);
             del_gdi!(G_FONT_BOLD);
             del_gdi!(G_FONT_SUBHEADER);
+            del_gdi!(G_FONT_DESC);
+            del_gdi!(G_FONT_BADGE);
             del_gdi!(G_FONT_STATS);
             if !G_LOGO_ICON_24.is_null() {
                 DestroyIcon(G_LOGO_ICON_24);
@@ -1398,14 +2238,27 @@ unsafe fn show_tray_menu(hwnd: HWND, x: i32, y: i32) {
     AppendMenuW(menu, MF_STRING, 503, windows_sys::w!("Purge Standby List"));
     AppendMenuW(menu, MF_STRING, 504, windows_sys::w!("Empty Working Sets"));
     AppendMenuW(menu, MF_STRING, 507, windows_sys::w!("Combine Duplicate Pages"));
-    AppendMenuW(menu, MF_STRING, 508, windows_sys::w!("Toggle 0.5ms Timer Resolution"));
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        508,
+        windows_sys::w!("Toggle 0.5ms Timer Resolution"),
+    );
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     AppendMenuW(menu, MF_STRING, 509, windows_sys::w!("Check for Updates..."));
     AppendMenuW(menu, MF_STRING, 506, windows_sys::w!("Settings..."));
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     AppendMenuW(menu, MF_STRING, 505, windows_sys::w!("Exit"));
 
-    TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_BOTTOMALIGN, x, y, 0, hwnd, std::ptr::null());
+    TrackPopupMenu(
+        menu,
+        TPM_RIGHTALIGN | TPM_BOTTOMALIGN,
+        x,
+        y,
+        0,
+        hwnd,
+        std::ptr::null(),
+    );
     DestroyMenu(menu);
 }
 
@@ -1460,10 +2313,11 @@ mod tests {
 
     #[test]
     fn test_calculate_memory_bar_segments() {
-        let (in_use, standby, mod_w, rem) = calculate_memory_bar_segments(16384, 8192, 4096, 1024, 340);
-        assert_eq!(in_use, 170); // 50%
-        assert_eq!(standby, 85);  // 25%
-        assert_eq!(mod_w, 21);   // 6.25%
+        let (in_use, standby, mod_w, rem) =
+            calculate_memory_bar_segments(16384, 8192, 4096, 1024, 340);
+        assert_eq!(in_use, 170);
+        assert_eq!(standby, 85);
+        assert_eq!(mod_w, 21);
         assert!(rem > 0);
         assert_eq!(in_use + standby + mod_w + rem, 340);
     }
