@@ -44,6 +44,7 @@ By interacting directly with undocumented NT kernel memory manager routines (`Nt
 - **Best for Your Device:** Detects SSD vs HDD at runtime via `IOCTL_STORAGE_QUERY_PROPERTY` seek-penalty query and applies storage-aware defaults — disables modified-page flushing and the periodic timer on SSDs to avoid write wear, tunes threshold per drive type. Manual overrides always win.
 - **v1.1.4 Native Rust Optimization:** 45% smaller standalone binary (641 KB), `OnceLock`-cached NT/Win32/DXGI/WinINet FFI calls, zero-allocation process/UTF-16 hot loops, and zero GDI/HICON/DLL handle leaks in tray and HUD loops.
 - **v1.1.5 Obsidian Dark UI, PerMonitorV2 HiDPI & Settings Overhaul:** Unified Obsidian Dark Mode with native Windows 11 dark titlebars, razor-sharp Per-Monitor V2 DPI scaling, redesigned tabular Main Dashboard with auto-saving pipeline checkboxes and 4-swatch RAM legend, fixed cross-tab Settings control ID collisions (`250`/`251`), working `1–4` / `Esc` keyboard shortcuts, and crisp Gaming HUD with full GPU model names and standalone `Ctrl+Shift+O` hotkey.
+- **v1.1.6 One-Click Silent Update & Portable Self-Update:** Smart install-mode detection (`Installed` vs `Portable`), instant atomic in-place self-update with rollback and startup `.old`/`.new` cleanup for portable users, one-click `/VERYSILENT` + `/RELAUNCH=1` auto-restarting installer update for installed users, PE binary verification, 30s download timeout, and new `--update` CLI flag.
 ---
 
 ## Side-by-Side Comparison: MemClean vs. Sordum ReduceMemory

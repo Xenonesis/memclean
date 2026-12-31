@@ -232,6 +232,7 @@ fn print_help() {
     print_line("  -s, --silent              Suppress console text output");
     print_line("      --autostart           Register elevated auto-start on Windows login");
     print_line("      --no-autostart        Remove elevated auto-start on Windows login");
+    print_line("      --update              Check for updates and apply one-click silent/self-update");
     print_line("      --minimized           Launch directly to system tray");
     print_line("  -h, --help                Print this help information");
     print_line("");
@@ -264,6 +265,7 @@ fn register_autostart(enable: bool) {
 }
 
 fn main() {
+    memclean::core::updater::cleanup_stale_update_files();
     let _ = privileges::enable_memory_privileges();
     let args: Vec<String> = env::args().collect();
 
@@ -335,6 +337,57 @@ fn main() {
 
         if args.iter().any(|a| a == "--no-autostart") {
             register_autostart(false);
+            return;
+        }
+
+        if args.iter().any(|a| a == "--update") {
+            print_line(&format!(
+                "Checking for MemClean updates (current: v{})...",
+                env!("CARGO_PKG_VERSION")
+            ));
+            match memclean::core::updater::check_for_update() {
+                Ok(Some(release)) => {
+                    print_line(&format!(
+                        "Update available: {} — downloading & applying silently...",
+                        release.tag_name
+                    ));
+                    match memclean::core::updater::perform_one_click_update(&release) {
+                        Ok(memclean::core::updater::UpdateOutcome::PortableReplaced {
+                            exe_path,
+                        }) => {
+                            print_line(&format!(
+                                "Self-update complete! Updated binary at: {}",
+                                exe_path.display()
+                            ));
+                        }
+                        Ok(memclean::core::updater::UpdateOutcome::SilentInstallerReady {
+                            installer_path,
+                        }) => {
+                            print_line("Launching silent installer (UAC may prompt)...");
+                            let _ = std::process::Command::new(&installer_path)
+                                .args(
+                                    memclean::core::updater::SILENT_INSTALLER_ARGS
+                                        .split_whitespace(),
+                                )
+                                .spawn();
+                        }
+                        Err(e) => {
+                            print_line(&format!("Update failed: {}", e));
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                Ok(None) => {
+                    print_line(&format!(
+                        "MemClean is already up to date (v{}).",
+                        env!("CARGO_PKG_VERSION")
+                    ));
+                }
+                Err(e) => {
+                    print_line(&format!("Failed to check for updates: {}", e));
+                    std::process::exit(1);
+                }
+            }
             return;
         }
 

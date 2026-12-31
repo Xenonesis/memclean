@@ -296,6 +296,8 @@ static G_TIMER_GUARD: Mutex<Option<crate::core::timer_res::TimerResolutionGuard>
 static G_IDLE_CLEANED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static G_PENDING_UPDATE: Mutex<Option<crate::core::updater::ReleaseInfo>> = Mutex::new(None);
 static LAST_UPDATE_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
+static G_UPDATE_IN_PROGRESS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn trigger_update_check(hwnd: HWND, is_manual: bool) {
     let hwnd_val = hwnd as usize;
@@ -334,18 +336,32 @@ fn trigger_update_check(hwnd: HWND, is_manual: bool) {
 }
 
 unsafe fn prompt_pending_update(hwnd: HWND) {
+    if G_UPDATE_IN_PROGRESS.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+
     let pending = G_PENDING_UPDATE.lock().ok().and_then(|guard| guard.clone());
     if let Some(release) = pending {
+        let install_mode = crate::core::updater::current_install_mode();
+        let yes_desc = match install_mode {
+            crate::core::updater::InstallMode::Portable => {
+                "• Click [Yes] for instant in-place self-update & auto-restart."
+            }
+            crate::core::updater::InstallMode::Installed => {
+                "• Click [Yes] for one-click silent update & auto-restart."
+            }
+        };
         let msg = format!(
             "A new version of MemClean is available!\n\n\
             Current version: v{}\n\
             Latest version: {}\n\n\
-            Would you like to download and install the update now?\n\n\
-            • Click [Yes] to automatically download & launch installer.\n\
+            Would you like to update automatically now?\n\n\
+            {}\n\
             • Click [No] to view the release notes on GitHub.\n\
             • Click [Cancel] to update later.",
             env!("CARGO_PKG_VERSION"),
-            release.tag_name
+            release.tag_name,
+            yes_desc
         );
         let title = format!("MemClean Update Available - {}", release.tag_name);
         let msg_w: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
@@ -359,21 +375,59 @@ unsafe fn prompt_pending_update(hwnd: HWND) {
         );
 
         if res == IDYES {
-            if let Some(download_url) = release.setup_download_url {
+            if release.setup_download_url.is_some() || release.portable_download_url.is_some() {
+                if G_UPDATE_IN_PROGRESS.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let start_hidden = IsWindowVisible(hwnd) == 0;
                 show_tray_notification(
                     hwnd,
                     "MemClean Update",
-                    "Downloading update installer in background...",
+                    &format!("Downloading {} in background...", release.tag_name),
                 );
-                set_text(hwnd, 103, "Status: Downloading update installer...");
+                set_text(
+                    hwnd,
+                    103,
+                    &format!("Status: Downloading update {}...", release.tag_name),
+                );
                 let hwnd_val = hwnd as usize;
-                let html_url = release.html_url.clone();
                 std::thread::spawn(move || {
-                    let temp_installer = std::env::temp_dir().join("MemClean_Setup.exe");
-                    match crate::core::updater::download_file(&download_url, &temp_installer) {
-                        Ok(()) => {
-                            let path_w: Vec<u16> = temp_installer
+                    match crate::core::updater::perform_one_click_update(&release) {
+                        Ok(crate::core::updater::UpdateOutcome::PortableReplaced { exe_path }) => {
+                            let path_w: Vec<u16> = exe_path
                                 .to_string_lossy()
+                                .encode_utf16()
+                                .chain(std::iter::once(0))
+                                .collect();
+                            let params_w: Vec<u16> = if start_hidden {
+                                "--minimized\0".encode_utf16().collect()
+                            } else {
+                                Vec::new()
+                            };
+                            let params_ptr = if params_w.is_empty() {
+                                std::ptr::null()
+                            } else {
+                                params_w.as_ptr()
+                            };
+                            ShellExecuteW(
+                                0 as _,
+                                windows_sys::w!("open"),
+                                path_w.as_ptr(),
+                                params_ptr,
+                                std::ptr::null(),
+                                SW_SHOWNORMAL as i32,
+                            );
+                            PostMessageW(hwnd_val as _, WM_CLOSE, 0, 0);
+                        }
+                        Ok(crate::core::updater::UpdateOutcome::SilentInstallerReady {
+                            installer_path,
+                        }) => {
+                            let path_w: Vec<u16> = installer_path
+                                .to_string_lossy()
+                                .encode_utf16()
+                                .chain(std::iter::once(0))
+                                .collect();
+                            let args_w: Vec<u16> = crate::core::updater::SILENT_INSTALLER_ARGS
                                 .encode_utf16()
                                 .chain(std::iter::once(0))
                                 .collect();
@@ -381,15 +435,19 @@ unsafe fn prompt_pending_update(hwnd: HWND) {
                                 0 as _,
                                 windows_sys::w!("open"),
                                 path_w.as_ptr(),
+                                args_w.as_ptr(),
                                 std::ptr::null(),
-                                std::ptr::null(),
-                                SW_SHOWNORMAL as i32,
+                                SW_HIDE as i32,
                             );
                             PostMessageW(hwnd_val as _, WM_CLOSE, 0, 0);
                         }
                         Err(_) => {
-                            let url_w: Vec<u16> =
-                                html_url.encode_utf16().chain(std::iter::once(0)).collect();
+                            G_UPDATE_IN_PROGRESS.store(false, std::sync::atomic::Ordering::SeqCst);
+                            let url_w: Vec<u16> = release
+                                .html_url
+                                .encode_utf16()
+                                .chain(std::iter::once(0))
+                                .collect();
                             ShellExecuteW(
                                 0 as _,
                                 windows_sys::w!("open"),

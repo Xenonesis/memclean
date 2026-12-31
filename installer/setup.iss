@@ -1,7 +1,7 @@
 [Setup]
 AppId={{9F57C02D-2A9F-4D2A-B981-D189873E4A10}}
 AppName=MemClean
-AppVersion=1.1.5
+AppVersion=1.1.6
 AppPublisher=MemClean
 DefaultDirName={autopf}\MemClean
 DefaultGroupName=MemClean
@@ -36,7 +36,14 @@ Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 
 Filename: "{app}\memclean.exe"; Description: "{cm:LaunchProgram,MemClean}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\memclean.exe"; Flags: nowait skipifnotsilent; Check: ShouldRelaunchSilent
 
 [UninstallRun]
 
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im memclean.exe"; Flags: runhidden; RunOnceId: "MemCleanKillProc"
+
+[Code]
+function ShouldRelaunchSilent: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;
